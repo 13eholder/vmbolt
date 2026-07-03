@@ -1,4 +1,4 @@
-package vmbolt
+package vmbolt_test
 
 import (
 	"bytes"
@@ -8,14 +8,16 @@ import (
 	"path/filepath"
 	"sort"
 	"testing"
+
+	bolt "github.com/13eholder/vmbolt"
 )
 
 // crcHash mirrors etcd's backend.Hash: CRC32 over sorted bucket names + sorted
 // (key,value) pairs. Used to verify snapshot determinism and round-trip fidelity.
-func crcHash(t *testing.T, db *DB) uint32 {
+func crcHash(t *testing.T, db *bolt.DB) uint32 {
 	t.Helper()
 	h := crc32.New(crc32.MakeTable(crc32.Castagnoli))
-	mustOk(t, db.View(func(tx *Tx) error {
+	mustOk(t, db.View(func(tx *bolt.Tx) error {
 		c := tx.Cursor()
 		for name, _ := c.First(); name != nil; name, _ = c.Next() {
 			b := tx.Bucket(name)
@@ -42,7 +44,7 @@ func TestTxDirCursor_Sorted(t *testing.T) {
 
 	want := []string{"alpha", "bravo", "charlie", "delta"}
 	// Create out of order.
-	mustOk(t, db.Update(func(tx *Tx) error {
+	mustOk(t, db.Update(func(tx *bolt.Tx) error {
 		for _, n := range []string{"charlie", "alpha", "delta", "bravo"} {
 			if _, err := tx.CreateBucket([]byte(n)); err != nil {
 				return err
@@ -52,7 +54,7 @@ func TestTxDirCursor_Sorted(t *testing.T) {
 	}))
 
 	var got []string
-	mustOk(t, db.View(func(tx *Tx) error {
+	mustOk(t, db.View(func(tx *bolt.Tx) error {
 		c := tx.Cursor()
 		for name, _ := c.First(); name != nil; name, _ = c.Next() {
 			got = append(got, string(name))
@@ -72,7 +74,7 @@ func TestTxDirCursor_Sorted(t *testing.T) {
 	}
 
 	// Seek lands on the right name.
-	mustOk(t, db.View(func(tx *Tx) error {
+	mustOk(t, db.View(func(tx *bolt.Tx) error {
 		c := tx.Cursor()
 		k, _ := c.Seek([]byte("brump"))
 		if string(k) != "charlie" {
@@ -84,7 +86,7 @@ func TestTxDirCursor_Sorted(t *testing.T) {
 	// Empty DB cursor yields nothing immediately.
 	db2 := mustOpenMem(t)
 	defer db2.Close()
-	mustOk(t, db2.View(func(tx *Tx) error {
+	mustOk(t, db2.View(func(tx *bolt.Tx) error {
 		k, _ := tx.Cursor().First()
 		if k != nil {
 			t.Fatalf("empty db cursor.First() = %q, want nil", k)
@@ -100,7 +102,7 @@ func TestSnapshot_RoundTrip(t *testing.T) {
 	src := mustOpenMem(t)
 	defer src.Close()
 
-	mustOk(t, src.Update(func(tx *Tx) error {
+	mustOk(t, src.Update(func(tx *bolt.Tx) error {
 		for _, name := range []string{"zebra", "apple", "mango"} {
 			b, err := tx.CreateBucket([]byte(name))
 			if err != nil {
@@ -128,7 +130,7 @@ func TestSnapshot_RoundTrip(t *testing.T) {
 	}
 
 	var buf bytes.Buffer
-	mustOk(t, src.View(func(tx *Tx) error {
+	mustOk(t, src.View(func(tx *bolt.Tx) error {
 		_, err := tx.WriteTo(&buf)
 		return err
 	}))
@@ -152,7 +154,7 @@ func TestSnapshot_RoundTrip(t *testing.T) {
 	}
 
 	// Spot-check a key after restore.
-	mustOk(t, dst.View(func(tx *Tx) error {
+	mustOk(t, dst.View(func(tx *bolt.Tx) error {
 		if v := tx.Bucket([]byte("mango")).Get([]byte(bytefmt("key-%05d", 2999))); v == nil {
 			t.Fatal("missing mango key-02999 after restore")
 		}
@@ -160,7 +162,7 @@ func TestSnapshot_RoundTrip(t *testing.T) {
 	}))
 }
 
-// TestSnapshot_AutoRestoreOnOpen verifies Open(path) rehydrates from a BMSP file
+// TestSnapshot_AutoRestoreOnOpen verifies bolt.Open(path) rehydrates from a BMSP file
 // written by CopyFile.
 func TestSnapshot_AutoRestoreOnOpen(t *testing.T) {
 	dir := t.TempDir()
@@ -168,22 +170,22 @@ func TestSnapshot_AutoRestoreOnOpen(t *testing.T) {
 
 	src := mustOpenMem(t)
 	defer src.Close()
-	mustOk(t, src.Update(func(tx *Tx) error {
+	mustOk(t, src.Update(func(tx *bolt.Tx) error {
 		b, err := tx.CreateBucket([]byte("persisted"))
 		if err != nil {
 			return err
 		}
 		return b.Put([]byte("k"), []byte("v"))
 	}))
-	mustOk(t, src.View(func(tx *Tx) error { return tx.CopyFile(path, 0600) }))
+	mustOk(t, src.View(func(tx *bolt.Tx) error { return tx.CopyFile(path, 0600) }))
 
 	// Reopen the path: should auto-restore.
-	dst, err := Open(path, 0600, nil)
+	dst, err := bolt.Open(path, 0600, nil)
 	if err != nil {
 		t.Fatalf("Open restored db: %v", err)
 	}
 	defer dst.Close()
-	mustOk(t, dst.View(func(tx *Tx) error {
+	mustOk(t, dst.View(func(tx *bolt.Tx) error {
 		if got := tx.Bucket([]byte("persisted")).Get([]byte("k")); string(got) != "v" {
 			t.Fatalf("auto-restore lost data: got %q", got)
 		}
@@ -195,12 +197,12 @@ func TestSnapshot_AutoRestoreOnOpen(t *testing.T) {
 	if err := os.WriteFile(junk, []byte("not a bolt db"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	jdb, err := Open(junk, 0600, nil)
+	jdb, err := bolt.Open(junk, 0600, nil)
 	if err != nil {
 		t.Fatalf("Open junk file errored: %v", err)
 	}
 	defer jdb.Close()
-	mustOk(t, jdb.View(func(tx *Tx) error {
+	mustOk(t, jdb.View(func(tx *bolt.Tx) error {
 		if tx.Bucket([]byte("persisted")) != nil {
 			t.Fatal("junk file should not have restored a bucket")
 		}
@@ -215,9 +217,9 @@ func TestTx_Size(t *testing.T) {
 
 	// Empty DB: a fresh read tx reports a small/zero size.
 	var empty int64
-	mustOk(t, db.View(func(tx *Tx) error { empty = tx.Size(); return nil }))
+	mustOk(t, db.View(func(tx *bolt.Tx) error { empty = tx.Size(); return nil }))
 
-	mustOk(t, db.Update(func(tx *Tx) error {
+	mustOk(t, db.Update(func(tx *bolt.Tx) error {
 		b, err := tx.CreateBucket([]byte("big"))
 		if err != nil {
 			return err
@@ -232,16 +234,16 @@ func TestTx_Size(t *testing.T) {
 
 	// A read tx that touches NO buckets must still see the full size.
 	var full int64
-	mustOk(t, db.View(func(tx *Tx) error { full = tx.Size(); return nil }))
+	mustOk(t, db.View(func(tx *bolt.Tx) error { full = tx.Size(); return nil }))
 	if full <= empty {
 		t.Fatalf("Size() did not grow after inserts: empty=%d full=%d", empty, full)
 	}
 }
 
-func mustSize(t *testing.T, db *DB) int64 {
+func mustSize(t *testing.T, db *bolt.DB) int64 {
 	t.Helper()
 	var sz int64
-	mustOk(t, db.View(func(tx *Tx) error { sz = tx.Size(); return nil }))
+	mustOk(t, db.View(func(tx *bolt.Tx) error { sz = tx.Size(); return nil }))
 	return sz
 }
 

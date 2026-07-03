@@ -18,12 +18,11 @@ import (
 
 	bolt "github.com/13eholder/vmbolt"
 	berrors "github.com/13eholder/vmbolt/errors"
-	"github.com/13eholder/vmbolt/internal/btesting"
 )
 
 // Ensure that a bucket that gets a non-existent key returns nil.
 func TestBucket_Get_NonExistent(t *testing.T) {
-	db := btesting.MustCreateDB(t)
+	db := mustCreateDB(t)
 
 	if err := db.Update(func(tx *bolt.Tx) error {
 		b, err := tx.CreateBucket([]byte("widgets"))
@@ -41,7 +40,7 @@ func TestBucket_Get_NonExistent(t *testing.T) {
 
 // Ensure that a bucket can read a value that is not flushed yet.
 func TestBucket_Get_FromNode(t *testing.T) {
-	db := btesting.MustCreateDB(t)
+	db := mustCreateDB(t)
 
 	if err := db.Update(func(tx *bolt.Tx) error {
 		b, err := tx.CreateBucket([]byte("widgets"))
@@ -65,7 +64,7 @@ func TestBucket_Get_FromNode(t *testing.T) {
 //
 // https://github.com/boltdb/bolt/issues/544
 func TestBucket_Get_Capacity(t *testing.T) {
-	db := btesting.MustCreateDB(t)
+	db := mustCreateDB(t)
 
 	// Write key to a bucket.
 	if err := db.Update(func(tx *bolt.Tx) error {
@@ -102,7 +101,7 @@ func TestBucket_Get_Capacity(t *testing.T) {
 
 // Ensure that a bucket can write a key/value.
 func TestBucket_Put(t *testing.T) {
-	db := btesting.MustCreateDB(t)
+	db := mustCreateDB(t)
 	if err := db.Update(func(tx *bolt.Tx) error {
 		b, err := tx.CreateBucket([]byte("widgets"))
 		if err != nil {
@@ -124,7 +123,7 @@ func TestBucket_Put(t *testing.T) {
 
 // Ensure that a bucket can rewrite a key in the same transaction.
 func TestBucket_Put_Repeat(t *testing.T) {
-	db := btesting.MustCreateDB(t)
+	db := mustCreateDB(t)
 	if err := db.Update(func(tx *bolt.Tx) error {
 		b, err := tx.CreateBucket([]byte("widgets"))
 		if err != nil {
@@ -149,7 +148,7 @@ func TestBucket_Put_Repeat(t *testing.T) {
 
 // Ensure that a bucket can write a bunch of large values.
 func TestBucket_Put_Large(t *testing.T) {
-	db := btesting.MustCreateDB(t)
+	db := mustCreateDB(t)
 
 	count, factor := 100, 200
 	if err := db.Update(func(tx *bolt.Tx) error {
@@ -190,7 +189,7 @@ func TestDB_Put_VeryLarge(t *testing.T) {
 	n, batchN := 400000, 200000
 	ksize, vsize := 8, 500
 
-	db := btesting.MustCreateDB(t)
+	db := mustCreateDB(t)
 
 	for i := 0; i < n; i += batchN {
 		if err := db.Update(func(tx *bolt.Tx) error {
@@ -214,7 +213,7 @@ func TestDB_Put_VeryLarge(t *testing.T) {
 
 // Ensure that a setting a value while the transaction is closed returns an error.
 func TestBucket_Put_Closed(t *testing.T) {
-	db := btesting.MustCreateDB(t)
+	db := mustCreateDB(t)
 	tx, err := db.Begin(true)
 	if err != nil {
 		t.Fatal(err)
@@ -236,7 +235,7 @@ func TestBucket_Put_Closed(t *testing.T) {
 
 // Ensure that a setting a value after the transaction has committed returns an error.
 func TestBucket_Put_ClosedAfterCommit(t *testing.T) {
-	db := btesting.MustCreateDB(t)
+	db := mustCreateDB(t)
 	tx, err := db.Begin(true)
 	if err != nil {
 		t.Fatal(err)
@@ -260,7 +259,7 @@ func TestBucket_Put_ClosedAfterCommit(t *testing.T) {
 
 // Ensure that setting a value on a read-only bucket returns an error.
 func TestBucket_Put_ReadOnly(t *testing.T) {
-	db := btesting.MustCreateDB(t)
+	db := mustCreateDB(t)
 
 	if err := db.Update(func(tx *bolt.Tx) error {
 		if _, err := tx.CreateBucket([]byte("widgets")); err != nil {
@@ -284,7 +283,7 @@ func TestBucket_Put_ReadOnly(t *testing.T) {
 
 // Ensure that a bucket can delete an existing key.
 func TestBucket_Delete(t *testing.T) {
-	db := btesting.MustCreateDB(t)
+	db := mustCreateDB(t)
 
 	if err := db.Update(func(tx *bolt.Tx) error {
 		b, err := tx.CreateBucket([]byte("widgets"))
@@ -308,7 +307,7 @@ func TestBucket_Delete(t *testing.T) {
 
 // Ensure that deleting a large set of keys will work correctly.
 func TestBucket_Delete_Large(t *testing.T) {
-	db := btesting.MustCreateDB(t)
+	db := mustCreateDB(t)
 
 	if err := db.Update(func(tx *bolt.Tx) error {
 		b, err := tx.CreateBucket([]byte("widgets"))
@@ -359,7 +358,7 @@ func TestBucket_Delete_FreelistOverflow(t *testing.T) {
 	}
 	t.Skip("page-based freelist overflow test not applicable to pure memory mode")
 
-	db := btesting.MustCreateDB(t)
+	db := mustCreateDB(t)
 
 	k := make([]byte, 16)
 	// The bigger the pages - the more values we need to write.
@@ -401,7 +400,7 @@ func TestBucket_Delete_FreelistOverflow(t *testing.T) {
 
 // Ensure that deleting a key on a read-only bucket returns an error.
 func TestBucket_Delete_ReadOnly(t *testing.T) {
-	db := btesting.MustCreateDB(t)
+	db := mustCreateDB(t)
 
 	if err := db.Update(func(tx *bolt.Tx) error {
 		if _, err := tx.CreateBucket([]byte("widgets")); err != nil {
@@ -424,7 +423,7 @@ func TestBucket_Delete_ReadOnly(t *testing.T) {
 
 // Ensure that a deleting value while the transaction is closed returns an error.
 func TestBucket_Delete_Closed(t *testing.T) {
-	db := btesting.MustCreateDB(t)
+	db := mustCreateDB(t)
 
 	tx, err := db.Begin(true)
 	if err != nil {
@@ -446,7 +445,7 @@ func TestBucket_Delete_Closed(t *testing.T) {
 
 // Ensure that deleting a value after the transaction has committed returns an error.
 func TestBucket_Delete_ClosedAfterCommit(t *testing.T) {
-	db := btesting.MustCreateDB(t)
+	db := mustCreateDB(t)
 
 	tx, err := db.Begin(true)
 	if err != nil {
@@ -471,7 +470,7 @@ func TestBucket_Delete_ClosedAfterCommit(t *testing.T) {
 
 // Ensure a database can stop iteration early.
 func TestBucket_ForEach_ShortCircuit(t *testing.T) {
-	db := btesting.MustCreateDB(t)
+	db := mustCreateDB(t)
 	if err := db.Update(func(tx *bolt.Tx) error {
 		b, err := tx.CreateBucket([]byte("widgets"))
 		if err != nil {
@@ -509,7 +508,7 @@ func TestBucket_ForEach_ShortCircuit(t *testing.T) {
 
 // Ensure that looping over a bucket on a closed database returns an error.
 func TestBucket_ForEach_Closed(t *testing.T) {
-	db := btesting.MustCreateDB(t)
+	db := mustCreateDB(t)
 
 	tx, err := db.Begin(true)
 	if err != nil {
@@ -532,7 +531,7 @@ func TestBucket_ForEach_Closed(t *testing.T) {
 
 // Ensure that looping over a bucket after the transaction has committed returns an error.
 func TestBucket_ForEach_ClosedAfterCommit(t *testing.T) {
-	db := btesting.MustCreateDB(t)
+	db := mustCreateDB(t)
 
 	tx, err := db.Begin(true)
 	if err != nil {
@@ -557,7 +556,7 @@ func TestBucket_ForEach_ClosedAfterCommit(t *testing.T) {
 
 // Ensure that an error is returned when inserting with an empty key.
 func TestBucket_Put_EmptyKey(t *testing.T) {
-	db := btesting.MustCreateDB(t)
+	db := mustCreateDB(t)
 
 	if err := db.Update(func(tx *bolt.Tx) error {
 		b, err := tx.CreateBucket([]byte("widgets"))
@@ -578,7 +577,7 @@ func TestBucket_Put_EmptyKey(t *testing.T) {
 
 // Ensure that an error is returned when inserting with a key that's too large.
 func TestBucket_Put_KeyTooLarge(t *testing.T) {
-	db := btesting.MustCreateDB(t)
+	db := mustCreateDB(t)
 	if err := db.Update(func(tx *bolt.Tx) error {
 		b, err := tx.CreateBucket([]byte("widgets"))
 		if err != nil {
@@ -600,7 +599,7 @@ func TestBucket_Put_ValueTooLarge(t *testing.T) {
 		t.Skip("not enough RAM for test")
 	}
 
-	db := btesting.MustCreateDB(t)
+	db := mustCreateDB(t)
 
 	if err := db.Update(func(tx *bolt.Tx) error {
 		b, err := tx.CreateBucket([]byte("widgets"))
@@ -624,7 +623,7 @@ func TestBucket_Stats(t *testing.T) {
 	}
 	t.Skip("page-based stats test not applicable to pure memory mode")
 
-	db := btesting.MustCreateDB(t)
+	db := mustCreateDB(t)
 
 	// Add bucket with fewer keys but one big value.
 	bigKey := []byte("really-big-value")
@@ -686,7 +685,7 @@ func TestBucket_Stats_RandomFill(t *testing.T) {
 	}
 	t.Skip("page-based stats test not applicable to pure memory mode")
 
-	db := btesting.MustCreateDB(t)
+	db := mustCreateDB(t)
 
 	// Add a set of values in random order. It will be the same random
 	// order so we can maintain consistency between test runs.
@@ -733,7 +732,7 @@ func TestBucket_Stats_RandomFill(t *testing.T) {
 
 // Ensure a bucket can calculate stats.
 func TestBucket_Stats_Small(t *testing.T) {
-	db := btesting.MustCreateDB(t)
+	db := mustCreateDB(t)
 
 	if err := db.Update(func(tx *bolt.Tx) error {
 		// Add a bucket that fits on a single root leaf.
@@ -772,7 +771,7 @@ func TestBucket_Stats_Small(t *testing.T) {
 }
 
 func TestBucket_Stats_EmptyBucket(t *testing.T) {
-	db := btesting.MustCreateDB(t)
+	db := mustCreateDB(t)
 
 	if err := db.Update(func(tx *bolt.Tx) error {
 		// Add a bucket that fits on a single root leaf.
@@ -813,7 +812,7 @@ func TestBucket_Stats_Large(t *testing.T) {
 	}
 	t.Skip("page-based stats test not applicable to pure memory mode")
 
-	db := btesting.MustCreateDB(t)
+	db := mustCreateDB(t)
 
 	var index int
 	for i := 0; i < 100; i++ {
@@ -862,7 +861,7 @@ func TestBucket_Put_Single(t *testing.T) {
 
 	index := 0
 	if err := quick.Check(func(items testdata) bool {
-		db := btesting.MustCreateDB(t)
+		db := mustCreateDB(t)
 		defer db.MustClose()
 
 		m := make(map[string][]byte)
@@ -919,7 +918,7 @@ func TestBucket_Put_Multiple(t *testing.T) {
 	}
 
 	if err := quick.Check(func(items testdata) bool {
-		db := btesting.MustCreateDB(t)
+		db := mustCreateDB(t)
 		defer db.MustClose()
 
 		// Bulk insert all values.
@@ -972,7 +971,7 @@ func TestBucket_Delete_Quick(t *testing.T) {
 	}
 
 	if err := quick.Check(func(items testdata) bool {
-		db := btesting.MustCreateDB(t)
+		db := mustCreateDB(t)
 		defer db.MustClose()
 
 		// Bulk insert all values.
@@ -1026,7 +1025,7 @@ func TestBucket_Delete_Quick(t *testing.T) {
 }
 
 func BenchmarkBucket_CreateBucketIfNotExists(b *testing.B) {
-	db := btesting.MustCreateDB(b)
+	db := mustCreateDB(b)
 	defer db.MustClose()
 
 	// Buckets are flat top-level entries; names can be recreated after delete.

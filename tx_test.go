@@ -13,7 +13,6 @@ import (
 
 	bolt "github.com/13eholder/vmbolt"
 	berrors "github.com/13eholder/vmbolt/errors"
-	"github.com/13eholder/vmbolt/internal/btesting"
 )
 
 // TestTx_Check_ReadOnly tests consistency checking on a ReadOnly database.
@@ -21,7 +20,7 @@ import (
 // database populated across multiple buckets (each large enough to split into a
 // multi-level B+tree) and asserts it reports no errors.
 func TestTx_Check(t *testing.T) {
-	db := btesting.MustCreateDB(t)
+	db := mustCreateDB(t)
 	if err := db.Update(func(tx *bolt.Tx) error {
 		for _, name := range []string{"alpha", "beta", "gamma"} {
 			b, err := tx.CreateBucket([]byte(name))
@@ -45,7 +44,7 @@ func TestTx_Check(t *testing.T) {
 // TestTx_Check_AfterDeletions verifies the check stays clean once deletions
 // have forced rebalancing/merging into a new published-consistent state.
 func TestTx_Check_AfterDeletions(t *testing.T) {
-	db := btesting.MustCreateDB(t)
+	db := mustCreateDB(t)
 	if err := db.Update(func(tx *bolt.Tx) error {
 		b, err := tx.CreateBucket([]byte("data"))
 		if err != nil {
@@ -78,7 +77,7 @@ func TestTx_Check_AfterDeletions(t *testing.T) {
 // database are safe and each reports no errors. The published snapshot is
 // immutable, so checks neither race against each other nor reload state.
 func TestTx_Check_Concurrent(t *testing.T) {
-	db := btesting.MustCreateDB(t)
+	db := mustCreateDB(t)
 	if err := db.Update(func(tx *bolt.Tx) error {
 		b, err := tx.CreateBucket([]byte("c"))
 		if err != nil {
@@ -115,7 +114,11 @@ func TestTx_Check_Concurrent(t *testing.T) {
 
 // checkErrors opens a read-only transaction, drains tx.Check, and returns the
 // first error encountered (or nil).
-func checkErrors(db *btesting.DB) error {
+type txBeginner interface {
+	Begin(writable bool) (*bolt.Tx, error)
+}
+
+func checkErrors(db txBeginner) error {
 	tx, err := db.Begin(false)
 	if err != nil {
 		return err
@@ -127,7 +130,7 @@ func checkErrors(db *btesting.DB) error {
 	return nil
 }
 
-func assertNoCheckErrors(t *testing.T, db *btesting.DB) {
+func assertNoCheckErrors(t *testing.T, db txBeginner) {
 	t.Helper()
 	if err := checkErrors(db); err != nil {
 		t.Fatalf("unexpected check error: %v", err)
@@ -136,7 +139,7 @@ func assertNoCheckErrors(t *testing.T, db *btesting.DB) {
 
 // Ensure that committing a closed transaction returns an error.
 func TestTx_Commit_ErrTxClosed(t *testing.T) {
-	db := btesting.MustCreateDB(t)
+	db := mustCreateDB(t)
 	tx, err := db.Begin(true)
 	if err != nil {
 		t.Fatal(err)
@@ -157,7 +160,7 @@ func TestTx_Commit_ErrTxClosed(t *testing.T) {
 
 // Ensure that rolling back a closed transaction returns an error.
 func TestTx_Rollback_ErrTxClosed(t *testing.T) {
-	db := btesting.MustCreateDB(t)
+	db := mustCreateDB(t)
 
 	tx, err := db.Begin(true)
 	if err != nil {
@@ -174,7 +177,7 @@ func TestTx_Rollback_ErrTxClosed(t *testing.T) {
 
 // Ensure that committing a read-only transaction returns an error.
 func TestTx_Commit_ErrTxNotWritable(t *testing.T) {
-	db := btesting.MustCreateDB(t)
+	db := mustCreateDB(t)
 	tx, err := db.Begin(false)
 	if err != nil {
 		t.Fatal(err)
@@ -194,7 +197,7 @@ func TestTx_Commit_ErrTxNotWritable(t *testing.T) {
 // the set of names instead. Buckets created within this tx are visible via
 // tx.ForEach before commit.
 func TestTx_ForEachBuckets(t *testing.T) {
-	db := btesting.MustCreateDB(t)
+	db := mustCreateDB(t)
 	if err := db.Update(func(tx *bolt.Tx) error {
 		if _, err := tx.CreateBucket([]byte("widgets")); err != nil {
 			t.Fatal(err)
@@ -221,7 +224,7 @@ func TestTx_ForEachBuckets(t *testing.T) {
 
 // Ensure that creating a bucket with a read-only transaction returns an error.
 func TestTx_CreateBucket_ErrTxNotWritable(t *testing.T) {
-	db := btesting.MustCreateDB(t)
+	db := mustCreateDB(t)
 	if err := db.View(func(tx *bolt.Tx) error {
 		_, err := tx.CreateBucket([]byte("foo"))
 		if err != berrors.ErrTxNotWritable {
@@ -235,7 +238,7 @@ func TestTx_CreateBucket_ErrTxNotWritable(t *testing.T) {
 
 // Ensure that creating a bucket on a closed transaction returns an error.
 func TestTx_CreateBucket_ErrTxClosed(t *testing.T) {
-	db := btesting.MustCreateDB(t)
+	db := mustCreateDB(t)
 	tx, err := db.Begin(true)
 	if err != nil {
 		t.Fatal(err)
@@ -251,7 +254,7 @@ func TestTx_CreateBucket_ErrTxClosed(t *testing.T) {
 
 // Ensure that a Tx can retrieve a bucket.
 func TestTx_Bucket(t *testing.T) {
-	db := btesting.MustCreateDB(t)
+	db := mustCreateDB(t)
 	if err := db.Update(func(tx *bolt.Tx) error {
 		if _, err := tx.CreateBucket([]byte("widgets")); err != nil {
 			t.Fatal(err)
@@ -267,7 +270,7 @@ func TestTx_Bucket(t *testing.T) {
 
 // Ensure that a Tx retrieving a non-existent key returns nil.
 func TestTx_Get_NotFound(t *testing.T) {
-	db := btesting.MustCreateDB(t)
+	db := mustCreateDB(t)
 	if err := db.Update(func(tx *bolt.Tx) error {
 		b, err := tx.CreateBucket([]byte("widgets"))
 		if err != nil {
@@ -288,7 +291,7 @@ func TestTx_Get_NotFound(t *testing.T) {
 
 // Ensure that a bucket can be created and retrieved.
 func TestTx_CreateBucket(t *testing.T) {
-	db := btesting.MustCreateDB(t)
+	db := mustCreateDB(t)
 
 	// Create a bucket.
 	if err := db.Update(func(tx *bolt.Tx) error {
@@ -316,7 +319,7 @@ func TestTx_CreateBucket(t *testing.T) {
 
 // Ensure that a bucket can be created if it doesn't already exist.
 func TestTx_CreateBucketIfNotExists(t *testing.T) {
-	db := btesting.MustCreateDB(t)
+	db := mustCreateDB(t)
 	if err := db.Update(func(tx *bolt.Tx) error {
 		// Create bucket.
 		if b, err := tx.CreateBucketIfNotExists([]byte("widgets")); err != nil {
@@ -350,7 +353,7 @@ func TestTx_CreateBucketIfNotExists(t *testing.T) {
 
 // Ensure transaction returns an error if creating an unnamed bucket.
 func TestTx_CreateBucketIfNotExists_ErrBucketNameRequired(t *testing.T) {
-	db := btesting.MustCreateDB(t)
+	db := mustCreateDB(t)
 	if err := db.Update(func(tx *bolt.Tx) error {
 		if _, err := tx.CreateBucketIfNotExists([]byte{}); err != berrors.ErrBucketNameRequired {
 			t.Fatalf("unexpected error: %s", err)
@@ -368,7 +371,7 @@ func TestTx_CreateBucketIfNotExists_ErrBucketNameRequired(t *testing.T) {
 
 // Ensure that a bucket cannot be created twice.
 func TestTx_CreateBucket_ErrBucketExists(t *testing.T) {
-	db := btesting.MustCreateDB(t)
+	db := mustCreateDB(t)
 
 	// Create a bucket.
 	if err := db.Update(func(tx *bolt.Tx) error {
@@ -393,7 +396,7 @@ func TestTx_CreateBucket_ErrBucketExists(t *testing.T) {
 
 // Ensure that a bucket is created with a non-blank name.
 func TestTx_CreateBucket_ErrBucketNameRequired(t *testing.T) {
-	db := btesting.MustCreateDB(t)
+	db := mustCreateDB(t)
 	if err := db.Update(func(tx *bolt.Tx) error {
 		if _, err := tx.CreateBucket(nil); err != berrors.ErrBucketNameRequired {
 			t.Fatalf("unexpected error: %s", err)
@@ -406,7 +409,7 @@ func TestTx_CreateBucket_ErrBucketNameRequired(t *testing.T) {
 
 // Ensure that a bucket can be deleted.
 func TestTx_DeleteBucket(t *testing.T) {
-	db := btesting.MustCreateDB(t)
+	db := mustCreateDB(t)
 
 	// Create a bucket and add a value.
 	if err := db.Update(func(tx *bolt.Tx) error {
@@ -452,7 +455,7 @@ func TestTx_DeleteBucket(t *testing.T) {
 
 // Ensure that deleting a bucket on a closed transaction returns an error.
 func TestTx_DeleteBucket_ErrTxClosed(t *testing.T) {
-	db := btesting.MustCreateDB(t)
+	db := mustCreateDB(t)
 	tx, err := db.Begin(true)
 	if err != nil {
 		t.Fatal(err)
@@ -467,7 +470,7 @@ func TestTx_DeleteBucket_ErrTxClosed(t *testing.T) {
 
 // Ensure that deleting a bucket with a read-only transaction returns an error.
 func TestTx_DeleteBucket_ReadOnly(t *testing.T) {
-	db := btesting.MustCreateDB(t)
+	db := mustCreateDB(t)
 	if err := db.View(func(tx *bolt.Tx) error {
 		if err := tx.DeleteBucket([]byte("foo")); err != berrors.ErrTxNotWritable {
 			t.Fatalf("unexpected error: %s", err)
@@ -480,7 +483,7 @@ func TestTx_DeleteBucket_ReadOnly(t *testing.T) {
 
 // Ensure that nothing happens when deleting a bucket that doesn't exist.
 func TestTx_DeleteBucket_NotFound(t *testing.T) {
-	db := btesting.MustCreateDB(t)
+	db := mustCreateDB(t)
 	if err := db.Update(func(tx *bolt.Tx) error {
 		if err := tx.DeleteBucket([]byte("widgets")); err != berrors.ErrBucketNotFound {
 			t.Fatalf("unexpected error: %s", err)
@@ -494,7 +497,7 @@ func TestTx_DeleteBucket_NotFound(t *testing.T) {
 // Ensure that no error is returned when a tx.ForEach function does not return
 // an error.
 func TestTx_ForEach_NoError(t *testing.T) {
-	db := btesting.MustCreateDB(t)
+	db := mustCreateDB(t)
 	if err := db.Update(func(tx *bolt.Tx) error {
 		b, err := tx.CreateBucket([]byte("widgets"))
 		if err != nil {
@@ -517,7 +520,7 @@ func TestTx_ForEach_NoError(t *testing.T) {
 
 // Ensure that an error is returned when a tx.ForEach function returns an error.
 func TestTx_ForEach_WithError(t *testing.T) {
-	db := btesting.MustCreateDB(t)
+	db := mustCreateDB(t)
 	if err := db.Update(func(tx *bolt.Tx) error {
 		b, err := tx.CreateBucket([]byte("widgets"))
 		if err != nil {
@@ -541,7 +544,7 @@ func TestTx_ForEach_WithError(t *testing.T) {
 
 // Ensure that Tx commit handlers are called after a transaction successfully commits.
 func TestTx_OnCommit(t *testing.T) {
-	db := btesting.MustCreateDB(t)
+	db := mustCreateDB(t)
 
 	var x int
 	if err := db.Update(func(tx *bolt.Tx) error {
@@ -560,7 +563,7 @@ func TestTx_OnCommit(t *testing.T) {
 
 // Ensure that Tx commit handlers are NOT called after a transaction rolls back.
 func TestTx_OnCommit_Rollback(t *testing.T) {
-	db := btesting.MustCreateDB(t)
+	db := mustCreateDB(t)
 
 	var x int
 	if err := db.Update(func(tx *bolt.Tx) error {
@@ -580,7 +583,7 @@ func TestTx_OnCommit_Rollback(t *testing.T) {
 // Ensure that the database can be copied to a file path.
 func TestTx_CopyFile(t *testing.T) {
 	t.Skip("not applicable to pure memory mode")
-	db := btesting.MustCreateDB(t)
+	db := mustCreateDB(t)
 
 	path := tempfile()
 	if err := db.Update(func(tx *bolt.Tx) error {
@@ -651,7 +654,7 @@ func (f *failWriter) Write(p []byte) (n int, err error) {
 // Ensure that Copy handles write errors right.
 func TestTx_CopyFile_Error_Meta(t *testing.T) {
 	t.Skip("not applicable to pure memory mode")
-	db := btesting.MustCreateDB(t)
+	db := mustCreateDB(t)
 	if err := db.Update(func(tx *bolt.Tx) error {
 		b, err := tx.CreateBucket([]byte("widgets"))
 		if err != nil {
@@ -678,7 +681,7 @@ func TestTx_CopyFile_Error_Meta(t *testing.T) {
 // Ensure that Copy handles write errors right.
 func TestTx_CopyFile_Error_Normal(t *testing.T) {
 	t.Skip("not applicable to pure memory mode")
-	db := btesting.MustCreateDB(t)
+	db := mustCreateDB(t)
 	if err := db.Update(func(tx *bolt.Tx) error {
 		b, err := tx.CreateBucket([]byte("widgets"))
 		if err != nil {
@@ -796,6 +799,37 @@ func TestTxStats_GetAndIncAtomically(t *testing.T) {
 		},
 		stats,
 	)
+}
+
+func TestTxStats_AddsClosedTransactionStatsToDBStats(t *testing.T) {
+	db := mustCreateDB(t)
+
+	if err := db.Update(func(tx *bolt.Tx) error {
+		b, err := tx.CreateBucket([]byte("stats"))
+		if err != nil {
+			return err
+		}
+		_ = b.Cursor()
+		_ = b.Cursor()
+		_ = b.Cursor()
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := db.View(func(tx *bolt.Tx) error {
+		b := tx.Bucket([]byte("stats"))
+		_ = b.Cursor()
+		_ = b.Cursor()
+		_ = b.Cursor()
+		_ = b.Cursor()
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	stats := db.Stats()
+	assert.Equal(t, int64(7), stats.TxStats.GetCursorCount())
 }
 
 func TestTxStats_Sub(t *testing.T) {

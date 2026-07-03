@@ -10,13 +10,6 @@ var (
 	// is opened or after it is closed.
 	ErrDatabaseNotOpen = errors.New("database not open")
 
-	// ErrInvalid is returned when both meta pages on a database are invalid.
-	// This typically occurs when a file is not a bolt database.
-	ErrInvalid = errors.New("invalid database")
-
-	// ErrInvalidMapping is returned when the database file fails to get mapped.
-	ErrInvalidMapping = errors.New("database isn't correctly mapped")
-
 	// ErrVersionMismatch is returned when the data file was created with a
 	// different version of Bolt.
 	ErrVersionMismatch = errors.New("version mismatch")

@@ -1,4 +1,4 @@
-package vmbolt
+package vmbolt_test
 
 import (
 	"fmt"
@@ -6,6 +6,8 @@ import (
 	"os"
 	"testing"
 	"time"
+
+	bolt "github.com/13eholder/vmbolt"
 )
 
 func benchmarkPut(b *testing.B, valueSize int) {
@@ -16,13 +18,13 @@ func benchmarkPut(b *testing.B, valueSize int) {
 	}
 	path := fmt.Sprintf("%s/bench-put.db", b.TempDir())
 
-	db, err := Open(path, 0600, nil)
+	db, err := bolt.Open(path, 0600, nil)
 	if err != nil {
 		b.Fatal(err)
 	}
 	defer db.Close()
 
-	if err := db.Update(func(tx *Tx) error {
+	if err := db.Update(func(tx *bolt.Tx) error {
 		_, err := tx.CreateBucket([]byte("bench"))
 		return err
 	}); err != nil {
@@ -38,7 +40,7 @@ func benchmarkPut(b *testing.B, valueSize int) {
 	b.ResetTimer()
 	b.ReportAllocs()
 	for i := 0; i < b.N; i++ {
-		err := db.Update(func(tx *Tx) error {
+		err := db.Update(func(tx *bolt.Tx) error {
 			bucket := tx.Bucket([]byte("bench"))
 			return bucket.Put([]byte(fmt.Sprintf("%016d", i)), value)
 		})
@@ -64,14 +66,14 @@ func benchmarkGet(b *testing.B, valueSize int) {
 	b.Helper()
 	path := fmt.Sprintf("%s/bench-get.db", b.TempDir())
 
-	db, err := Open(path, 0600, nil)
+	db, err := bolt.Open(path, 0600, nil)
 	if err != nil {
 		b.Fatal(err)
 	}
 	defer db.Close()
 
 	const numKeys = 10000
-	if err := db.Update(func(tx *Tx) error {
+	if err := db.Update(func(tx *bolt.Tx) error {
 		bucket, err := tx.CreateBucket([]byte("bench"))
 		if err != nil {
 			return err
@@ -92,7 +94,7 @@ func benchmarkGet(b *testing.B, valueSize int) {
 	b.ReportAllocs()
 	for i := 0; i < b.N; i++ {
 		keyIdx := rng.Intn(numKeys)
-		err := db.View(func(tx *Tx) error {
+		err := db.View(func(tx *bolt.Tx) error {
 			bucket := tx.Bucket([]byte("bench"))
 			_ = bucket.Get([]byte(fmt.Sprintf("%016d", keyIdx)))
 			return nil
@@ -115,13 +117,13 @@ func benchmarkCursor(b *testing.B, numKeys int) {
 	b.Helper()
 	path := fmt.Sprintf("%s/bench-cursor.db", b.TempDir())
 
-	db, err := Open(path, 0600, nil)
+	db, err := bolt.Open(path, 0600, nil)
 	if err != nil {
 		b.Fatal(err)
 	}
 	defer db.Close()
 
-	if err := db.Update(func(tx *Tx) error {
+	if err := db.Update(func(tx *bolt.Tx) error {
 		bucket, err := tx.CreateBucket([]byte("bench"))
 		if err != nil {
 			return err
@@ -139,7 +141,7 @@ func benchmarkCursor(b *testing.B, numKeys int) {
 	b.ResetTimer()
 	b.ReportAllocs()
 	for i := 0; i < b.N; i++ {
-		err := db.View(func(tx *Tx) error {
+		err := db.View(func(tx *bolt.Tx) error {
 			bucket := tx.Bucket([]byte("bench"))
 			c := bucket.Cursor()
 			for k, _ := c.First(); k != nil; k, _ = c.Next() {
@@ -164,13 +166,13 @@ func benchmarkBatch(b *testing.B, parallelism int) {
 	b.Helper()
 	path := fmt.Sprintf("%s/bench-batch.db", b.TempDir())
 
-	db, err := Open(path, 0600, nil)
+	db, err := bolt.Open(path, 0600, nil)
 	if err != nil {
 		b.Fatal(err)
 	}
 	defer db.Close()
 
-	if err := db.Update(func(tx *Tx) error {
+	if err := db.Update(func(tx *bolt.Tx) error {
 		_, err := tx.CreateBucket([]byte("bench"))
 		return err
 	}); err != nil {
@@ -187,7 +189,7 @@ func benchmarkBatch(b *testing.B, parallelism int) {
 			go func(id int) {
 				<-start
 				key := fmt.Sprintf("%d-%016d", id, i)
-				err := db.Update(func(tx *Tx) error {
+				err := db.Update(func(tx *bolt.Tx) error {
 					bucket := tx.Bucket([]byte("bench"))
 					return bucket.Put([]byte(key), []byte("value"))
 				})
@@ -216,13 +218,13 @@ func benchmarkSequentialReadWrite(b *testing.B, valueSize int) {
 	b.Helper()
 	path := fmt.Sprintf("%s/bench-seq.db", b.TempDir())
 
-	db, err := Open(path, 0600, nil)
+	db, err := bolt.Open(path, 0600, nil)
 	if err != nil {
 		b.Fatal(err)
 	}
 	defer db.Close()
 
-	if err := db.Update(func(tx *Tx) error {
+	if err := db.Update(func(tx *bolt.Tx) error {
 		_, err := tx.CreateBucket([]byte("bench"))
 		return err
 	}); err != nil {
@@ -234,14 +236,14 @@ func benchmarkSequentialReadWrite(b *testing.B, valueSize int) {
 	b.ReportAllocs()
 	for i := 0; i < b.N; i++ {
 		key := []byte(fmt.Sprintf("%016d", i))
-		err := db.Update(func(tx *Tx) error {
+		err := db.Update(func(tx *bolt.Tx) error {
 			bucket := tx.Bucket([]byte("bench"))
 			return bucket.Put(key, value)
 		})
 		if err != nil {
 			b.Fatal(err)
 		}
-		err = db.View(func(tx *Tx) error {
+		err = db.View(func(tx *bolt.Tx) error {
 			bucket := tx.Bucket([]byte("bench"))
 			_ = bucket.Get(key)
 			return nil
@@ -268,13 +270,13 @@ func benchmarkLatencyPut(b *testing.B, valueSize int) {
 	b.Helper()
 	path := fmt.Sprintf("%s/bench-latency.db", b.TempDir())
 
-	db, err := Open(path, 0600, nil)
+	db, err := bolt.Open(path, 0600, nil)
 	if err != nil {
 		b.Fatal(err)
 	}
 	defer db.Close()
 
-	if err := db.Update(func(tx *Tx) error {
+	if err := db.Update(func(tx *bolt.Tx) error {
 		_, err := tx.CreateBucket([]byte("bench"))
 		return err
 	}); err != nil {
@@ -288,7 +290,7 @@ func benchmarkLatencyPut(b *testing.B, valueSize int) {
 	b.ReportAllocs()
 	for i := 0; i < b.N; i++ {
 		start := time.Now()
-		err := db.Update(func(tx *Tx) error {
+		err := db.Update(func(tx *bolt.Tx) error {
 			bucket := tx.Bucket([]byte("bench"))
 			return bucket.Put([]byte(fmt.Sprintf("%016d", i)), value)
 		})

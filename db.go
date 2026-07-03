@@ -9,7 +9,6 @@ import (
 	"time"
 
 	berrors "github.com/13eholder/vmbolt/errors"
-	"github.com/13eholder/vmbolt/internal/common"
 )
 
 // DB represents a collection of top-level buckets held in memory.
@@ -51,6 +50,21 @@ type DB struct {
 	readOnly bool
 }
 
+// bucketState is the immutable published state of one top-level bucket.
+// Once published inside a dbState it is never mutated. The published B+tree is
+// structurally shared: branch inodes hold *node child pointers, so unchanged
+// subtrees are shared by pointer across generations and a commit publishes a
+// new root pointer in O(log N) path-copy work.
+type bucketState struct {
+	root *node
+}
+
+// dbState is the immutable, globally-published database view pinned by every
+// read transaction at Begin time.
+type dbState struct {
+	buckets map[string]*bucketState
+}
+
 // GoString returns the Go string representation of the database.
 func (db *DB) GoString() string {
 	return "vmbolt.DB"
@@ -74,8 +88,8 @@ func Open(path string, mode os.FileMode, options *Options) (db *DB, err error) {
 	db.readOnly = options.ReadOnly
 
 	// Set default values for later DB operations.
-	db.MaxBatchSize = common.DefaultMaxBatchSize
-	db.MaxBatchDelay = common.DefaultMaxBatchDelay
+	db.MaxBatchSize = DefaultMaxBatchSize
+	db.MaxBatchDelay = DefaultMaxBatchDelay
 
 	if !options.NoStatistics {
 		db.stats = new(Stats)

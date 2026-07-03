@@ -9,7 +9,6 @@ import (
 	"unsafe"
 
 	berrors "github.com/13eholder/vmbolt/errors"
-	"github.com/13eholder/vmbolt/internal/common"
 )
 
 // Tx represents a read-only or read/write transaction on the database.
@@ -290,7 +289,7 @@ func (tx *Tx) Commit() (err error) {
 		}()
 	}
 
-	common.Assert(!tx.managed, "managed tx commit not allowed")
+	Assert(!tx.managed, "managed tx commit not allowed")
 	if tx.db == nil {
 		return berrors.ErrTxClosed
 	}
@@ -345,7 +344,7 @@ func (tx *Tx) Commit() (err error) {
 
 // Rollback closes the transaction and ignores all previous updates.
 func (tx *Tx) Rollback() error {
-	common.Assert(!tx.managed, "managed tx rollback not allowed")
+	Assert(!tx.managed, "managed tx rollback not allowed")
 	if tx.db == nil {
 		return berrors.ErrTxClosed
 	}

@@ -5,7 +5,6 @@ import (
 	"sort"
 
 	"github.com/13eholder/vmbolt/errors"
-	"github.com/13eholder/vmbolt/internal/common"
 )
 
 // Cursor represents an iterator that can traverse over all key/value pairs in a bucket
@@ -40,7 +39,7 @@ func (c *Cursor) First() (key []byte, value []byte) {
 		c.dirIdx = 0
 		return c.dirKeyValue()
 	}
-	common.Assert(c.bucket.tx.db != nil, "tx closed")
+	Assert(c.bucket.tx.db != nil, "tx closed")
 	k, v, _ := c.first()
 	return k, v
 }
@@ -68,7 +67,7 @@ func (c *Cursor) Last() (key []byte, value []byte) {
 		c.dirIdx = len(c.dir) - 1
 		return c.dirKeyValue()
 	}
-	common.Assert(c.bucket.tx.db != nil, "tx closed")
+	Assert(c.bucket.tx.db != nil, "tx closed")
 	c.stack = c.stack[:0]
 	n := c.bucket.rootView()
 	ref := elemRef{node: n}
@@ -94,7 +93,7 @@ func (c *Cursor) Next() (key []byte, value []byte) {
 		c.dirIdx++
 		return c.dirKeyValue()
 	}
-	common.Assert(c.bucket.tx.db != nil, "tx closed")
+	Assert(c.bucket.tx.db != nil, "tx closed")
 	k, v, _ := c.next()
 	return k, v
 }
@@ -105,7 +104,7 @@ func (c *Cursor) Prev() (key []byte, value []byte) {
 		c.dirIdx--
 		return c.dirKeyValue()
 	}
-	common.Assert(c.bucket.tx.db != nil, "tx closed")
+	Assert(c.bucket.tx.db != nil, "tx closed")
 	k, v, _ := c.prev()
 	return k, v
 }
@@ -118,7 +117,7 @@ func (c *Cursor) Seek(seek []byte) (key []byte, value []byte) {
 		})
 		return c.dirKeyValue()
 	}
-	common.Assert(c.bucket.tx.db != nil, "tx closed")
+	Assert(c.bucket.tx.db != nil, "tx closed")
 
 	k, v, _ := c.seek(seek)
 
@@ -325,15 +324,15 @@ func (c *Cursor) keyValue() ([]byte, []byte, uint32) {
 // node returns the (materialized, writable) leaf node that the cursor is currently
 // positioned on. It COWs the root-to-leaf path on the way down.
 func (c *Cursor) node() *node {
-	common.Assert(len(c.stack) > 0, "accessing a node with a zero-length cursor stack")
+	Assert(len(c.stack) > 0, "accessing a node with a zero-length cursor stack")
 
 	// Start from root and traverse down the hierarchy.
 	n := c.bucket.writableRoot()
 	for _, ref := range c.stack[:len(c.stack)-1] {
-		common.Assert(!n.isLeaf, "expected branch node")
+		Assert(!n.isLeaf, "expected branch node")
 		n = n.childAt(ref.index)
 	}
-	common.Assert(n.isLeaf, "expected leaf node")
+	Assert(n.isLeaf, "expected leaf node")
 	return n
 }
 

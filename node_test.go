@@ -1,93 +1,142 @@
-package vmbolt
+package vmbolt_test
 
 import (
 	"fmt"
 	"testing"
+
+	bolt "github.com/13eholder/vmbolt"
 )
 
-// leafFlag is a stand-in for the legacy page leaf flag used only by these
-// node unit tests (the engine no longer interprets page flags).
-const leafFlag uint32 = 0x02
+func TestNodeBackedBucketOrdersAndOverwritesKeys(t *testing.T) {
+	db := mustOpenMem(t)
+	defer db.Close()
 
-// pbsTestBucket builds a minimal Bucket/tx scaffolding for node unit tests.
-// The B+tree mechanics only need tx.stats, FillPercent, and a dirty set
-// (splitTwo registers new parent/sibling nodes in it).
-func pbsTestBucket() *Bucket {
-	return &Bucket{
-		tx:          &Tx{db: &DB{}},
-		FillPercent: DefaultFillPercent,
-		dirty:       make(map[*node]bool),
-	}
+	mustOk(t, db.Update(func(tx *bolt.Tx) error {
+		b, err := tx.CreateBucket([]byte("nodes"))
+		if err != nil {
+			return err
+		}
+		if err := b.Put([]byte("baz"), []byte("2")); err != nil {
+			return err
+		}
+		if err := b.Put([]byte("foo"), []byte("0")); err != nil {
+			return err
+		}
+		if err := b.Put([]byte("bar"), []byte("1")); err != nil {
+			return err
+		}
+		return b.Put([]byte("foo"), []byte("3"))
+	}))
+
+	mustOk(t, db.View(func(tx *bolt.Tx) error {
+		c := tx.Bucket([]byte("nodes")).Cursor()
+		want := [][2]string{{"bar", "1"}, {"baz", "2"}, {"foo", "3"}}
+		i := 0
+		for k, v := c.First(); k != nil; k, v = c.Next() {
+			if i >= len(want) {
+				t.Fatalf("unexpected extra key %q", k)
+			}
+			if string(k) != want[i][0] || string(v) != want[i][1] {
+				t.Fatalf("entry %d: got <%s,%s> want <%s,%s>", i, k, v, want[i][0], want[i][1])
+			}
+			i++
+		}
+		if i != len(want) {
+			t.Fatalf("got %d entries, want %d", i, len(want))
+		}
+		return nil
+	}))
 }
 
-// Ensure that a node can insert a key/value.
-func TestNode_put(t *testing.T) {
-	n := &node{inodes: make([]inode, 0), bucket: pbsTestBucket()}
-	n.put([]byte("baz"), []byte("baz"), []byte("2"), nil, 0)
-	n.put([]byte("foo"), []byte("foo"), []byte("0"), nil, 0)
-	n.put([]byte("bar"), []byte("bar"), []byte("1"), nil, 0)
-	n.put([]byte("foo"), []byte("foo"), []byte("3"), nil, leafFlag)
+func TestNodeBackedBucketSplitsAndKeepsKeys(t *testing.T) {
+	db := mustOpenMem(t)
+	defer db.Close()
 
-	if len(n.inodes) != 3 {
-		t.Fatalf("exp=3; got=%d", len(n.inodes))
-	}
-	if k, v := n.inodes[0].key, n.inodes[0].value; string(k) != "bar" || string(v) != "1" {
-		t.Fatalf("exp=<bar,1>; got=<%s,%s>", k, v)
-	}
-	if k, v := n.inodes[1].key, n.inodes[1].value; string(k) != "baz" || string(v) != "2" {
-		t.Fatalf("exp=<baz,2>; got=<%s,%s>", k, v)
-	}
-	if k, v := n.inodes[2].key, n.inodes[2].value; string(k) != "foo" || string(v) != "3" {
-		t.Fatalf("exp=<foo,3>; got=<%s,%s>", k, v)
-	}
-	if n.inodes[2].flags != leafFlag {
-		t.Fatalf("not a leaf: %d", n.inodes[2].flags)
-	}
+	const count = 5000
+	value := make([]byte, 256)
+	mustOk(t, db.Update(func(tx *bolt.Tx) error {
+		b, err := tx.CreateBucket([]byte("split"))
+		if err != nil {
+			return err
+		}
+		for i := 0; i < count; i++ {
+			if err := b.Put([]byte(fmt.Sprintf("%08d", i)), value); err != nil {
+				return err
+			}
+		}
+		return nil
+	}))
+
+	mustOk(t, db.View(func(tx *bolt.Tx) error {
+		b := tx.Bucket([]byte("split"))
+		for i := 0; i < count; i++ {
+			if got := b.Get([]byte(fmt.Sprintf("%08d", i))); len(got) != len(value) {
+				t.Fatalf("key %08d value len=%d want=%d", i, len(got), len(value))
+			}
+		}
+		return nil
+	}))
 }
 
-// Ensure that a node can split into appropriate subgroups.
-func TestNode_split(t *testing.T) {
-	n := &node{inodes: make([]inode, 0), bucket: pbsTestBucket()}
-	// Insert enough data to exceed defaultMaxNodeSizeBytes and force a split,
-	// regardless of the configured node size. Each entry is ~64 bytes
-	// (24 overhead + 8-byte key + 32-byte value).
-	val := []byte("01234567012345670123456701234567") // 32 bytes
-	entrySize := nodeInodeOverheadBytes + 8 + len(val)
-	count := defaultMaxNodeSizeBytes/entrySize*2 + minKeysPerNode*2 + 1
-	for i := 0; i < count; i++ {
-		key := []byte(fmt.Sprintf("%08d", i))
-		n.put(key, key, val, nil, 0)
-	}
+func TestNodeBackedBucketDeletesDoNotExposeRemovedKeys(t *testing.T) {
+	db := mustOpenMem(t)
+	defer db.Close()
 
-	nodes := n.split()
-	if len(nodes) <= 1 {
-		t.Fatalf("expected split into multiple nodes, got=%d", len(nodes))
-	}
+	mustOk(t, db.Update(func(tx *bolt.Tx) error {
+		b, err := tx.CreateBucket([]byte("delete"))
+		if err != nil {
+			return err
+		}
+		for _, key := range []string{"a", "b", "c"} {
+			if err := b.Put([]byte(key), []byte("value-"+key)); err != nil {
+				return err
+			}
+		}
+		return nil
+	}))
+	mustOk(t, db.Update(func(tx *bolt.Tx) error {
+		return tx.Bucket([]byte("delete")).Delete([]byte("b"))
+	}))
+	mustOk(t, db.View(func(tx *bolt.Tx) error {
+		b := tx.Bucket([]byte("delete"))
+		if got := b.Get([]byte("b")); got != nil {
+			t.Fatalf("deleted key returned %q", got)
+		}
+		if got := string(b.Get([]byte("a"))); got != "value-a" {
+			t.Fatalf("key a = %q", got)
+		}
+		if got := string(b.Get([]byte("c"))); got != "value-c" {
+			t.Fatalf("key c = %q", got)
+		}
+		return nil
+	}))
 }
 
-// Ensure that a node with the minimum number of inodes just returns a single node.
-func TestNode_split_MinKeys(t *testing.T) {
-	n := &node{inodes: make([]inode, 0), bucket: pbsTestBucket()}
-	n.put([]byte("00000001"), []byte("00000001"), []byte("0123456701234567"), nil, 0)
-	n.put([]byte("00000002"), []byte("00000002"), []byte("0123456701234567"), nil, 0)
+func TestNodeBackedBucketAllowsOversizeLargeValues(t *testing.T) {
+	db := mustOpenMem(t)
+	defer db.Close()
 
-	nodes := n.split()
-	if len(nodes) != 1 {
-		t.Fatalf("expected 1 node, got=%d", len(nodes))
-	}
-}
+	value := make([]byte, 128*1024)
+	mustOk(t, db.Update(func(tx *bolt.Tx) error {
+		b, err := tx.CreateBucket([]byte("large"))
+		if err != nil {
+			return err
+		}
+		for i := 0; i < 3; i++ {
+			if err := b.Put([]byte(fmt.Sprintf("k%d", i)), value); err != nil {
+				return err
+			}
+		}
+		return nil
+	}))
 
-// Ensure that a node that has keys that all fit within maxNodeBytes just returns one leaf.
-func TestNode_split_SinglePage(t *testing.T) {
-	n := &node{inodes: make([]inode, 0), bucket: pbsTestBucket()}
-	n.put([]byte("00000001"), []byte("00000001"), []byte("0123456701234567"), nil, 0)
-	n.put([]byte("00000002"), []byte("00000002"), []byte("0123456701234567"), nil, 0)
-	n.put([]byte("00000003"), []byte("00000003"), []byte("0123456701234567"), nil, 0)
-	n.put([]byte("00000004"), []byte("00000004"), []byte("0123456701234567"), nil, 0)
-	n.put([]byte("00000005"), []byte("00000005"), []byte("0123456701234567"), nil, 0)
-
-	nodes := n.split()
-	if len(nodes) != 1 {
-		t.Fatalf("expected 1 node, got=%d", len(nodes))
-	}
+	mustOk(t, db.View(func(tx *bolt.Tx) error {
+		b := tx.Bucket([]byte("large"))
+		for i := 0; i < 3; i++ {
+			if got := b.Get([]byte(fmt.Sprintf("k%d", i))); len(got) != len(value) {
+				t.Fatalf("k%d value len=%d want=%d", i, len(got), len(value))
+			}
+		}
+		return nil
+	}))
 }

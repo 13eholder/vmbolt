@@ -3,9 +3,9 @@ package vmbolt
 import (
 	"bytes"
 	"fmt"
+	"io"
+	"os"
 	"sort"
-
-	"github.com/13eholder/vmbolt/internal/common"
 )
 
 const (
@@ -15,6 +15,32 @@ const (
 	nodeInodeOverheadBytes   = 24
 	minKeysPerNode           = 2
 )
+
+// inode is one entry in a B+tree node.
+// Leaf nodes use key/value (child == nil); branch nodes use key/child
+// (value == nil, child != nil). The child pointer makes the published tree a
+// self-referential, structurally-shared persistent B+tree: a write copies only
+// the root-to-leaf path it touches, and unchanged subtrees are shared by
+// pointer across generations.
+type inode struct {
+	flags uint32
+	key   []byte
+	value []byte // leaf only
+	child *node  // branch only
+}
+
+// node is the unified B+tree node. A node is mutable while a write transaction
+// builds it and immutable by convention once published in a bucketState (i.e.
+// reachable from a published root with the transaction done).
+type node struct {
+	bucket     *Bucket
+	isLeaf     bool
+	unbalanced bool
+	spilled    bool
+	key        []byte
+	parent     *node
+	inodes     []inode
+}
 
 // root returns the top-level node this node is attached to.
 func (n *node) root() *node {
@@ -64,7 +90,7 @@ func (n *node) childAt(index int) *node {
 	return n.bucket.childForWrite(n, index)
 }
 
-// childIndex returns the index of a given child node.
+// childIndex returns the first index whose key >= target child's key.
 func (n *node) childIndex(child *node) int {
 	return sort.Search(len(n.inodes), func(i int) bool { return bytes.Compare(n.inodes[i].key, child.key) != -1 })
 }
@@ -121,7 +147,6 @@ func (n *node) put(oldKey, newKey, value []byte, child *node, flags uint32) {
 	inode.key = newKey
 	inode.value = value
 	inode.child = child
-	common.Assert(len(inode.key) > 0, "put: zero-length inode key")
 }
 
 // del removes a key from the node.
@@ -271,18 +296,14 @@ func (n *node) finalize() error {
 		if node.parent != nil {
 			var key = node.key
 			if len(key) == 0 {
-				if len(node.inodes) == 0 {
-					panic("finalize: node has no inodes")
-				}
+				Assert(len(node.inodes) != 0, "finalize: node has no inodes")
 				key = node.inodes[0].key
 			}
-			if len(key) == 0 {
-				panic(fmt.Sprintf("finalize: zero-length key, inodes=%d, isLeaf=%v", len(node.inodes), node.isLeaf))
-			}
+			Assert(len(key) != 0, fmt.Sprintf("finalize: zero-length key, inodes=%d, isLeaf=%v", len(node.inodes), node.isLeaf))
 
 			node.parent.put(key, node.inodes[0].key, nil, node, 0)
 			node.key = node.inodes[0].key
-			common.Assert(len(node.key) > 0, "finalize: zero-length node key")
+			Assert(len(node.key) > 0, "finalize: zero-length node key")
 		}
 
 		// Update the statistics.
@@ -344,7 +365,7 @@ func (n *node) rebalance() {
 		return
 	}
 
-	common.Assert(n.parent.numChildren() > 1, "parent must have at least 2 children")
+	Assert(n.parent.numChildren() > 1, "parent must have at least 2 children")
 
 	// Merge with right sibling if idx == 0, otherwise left sibling.
 	var leftNode, rightNode *node
@@ -371,24 +392,58 @@ func (n *node) rebalance() {
 	n.parent.rebalance()
 }
 
-// dump writes the contents of the node to STDERR for debugging purposes.
-/*
+// dump writes the node subtree to STDERR for debugging purposes.
 func (n *node) dump() {
-	// Write node header.
-	var typ = "branch"
+	n.dumpTo(os.Stderr)
+}
+
+func (n *node) dumpTo(w io.Writer) {
+	n.dumpAt(w, 0, make(map[*node]bool))
+}
+
+func (n *node) dumpAt(w io.Writer, depth int, seen map[*node]bool) {
+	indent := bytes.Repeat([]byte("  "), depth)
+	if n == nil {
+		fmt.Fprintf(w, "%s<nil>\n", indent)
+		return
+	}
+
+	typ := "branch"
 	if n.isLeaf {
 		typ = "leaf"
 	}
-	warnf("[NODE {type=%s count=%d}]", typ, len(n.inodes))
 
-	// Write out abbreviated version of each item.
-	for _, item := range n.inodes {
+	fmt.Fprintf(w, "%snode=%p type=%s count=%d size=%d key=%s parent=%p bucket=%p dirty=%t spilled=%t unbalanced=%t\n",
+		indent, n, typ, len(n.inodes), n.size(), dumpBytes(n.key), n.parent, n.bucket, n.bucket != nil && n.bucket.dirty[n], n.spilled, n.unbalanced)
+
+	if seen[n] {
+		fmt.Fprintf(w, "%s  <already seen>\n", indent)
+		return
+	}
+	seen[n] = true
+
+	for i := range n.inodes {
+		in := &n.inodes[i]
 		if n.isLeaf {
-			warnf("+L %08x -> %08x", trunc(item.key, 4), trunc(item.value, 4))
+			fmt.Fprintf(w, "%s  [%d] leaf key=%s value=%s valueLen=%d flags=%d\n",
+				indent, i, dumpBytes(in.key), dumpBytes(in.value), len(in.value), in.flags)
 		} else {
-			warnf("+B %08x -> child=%p", trunc(item.key, 4), item.child)
+			fmt.Fprintf(w, "%s  [%d] branch key=%s child=%p flags=%d\n",
+				indent, i, dumpBytes(in.key), in.child, in.flags)
+			if in.child != nil {
+				in.child.dumpAt(w, depth+1, seen)
+			}
 		}
 	}
-	warn("")
 }
-*/
+
+func dumpBytes(v []byte) string {
+	const max = 16
+	if len(v) == 0 {
+		return `""`
+	}
+	if len(v) <= max {
+		return fmt.Sprintf("%q", v)
+	}
+	return fmt.Sprintf("%q...(%d bytes)", v[:max], len(v))
+}
