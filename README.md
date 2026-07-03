@@ -13,10 +13,10 @@
   `Batch`, `Bucket`, `Cursor`, …), so existing call sites port with minimal
   changes.
 
-> vmbolt is for workloads that want bbolt's ACID transaction semantics and
-> ordered B+tree access **without a disk** — caches, transient indexes, session
-> stores, test doubles, or a non-durable etcd-like store. If you need
-> durability across restarts, use upstream bbolt.
+> vmbolt is for workloads that want bbolt-style atomic/isolation transaction
+> semantics and ordered B+tree access **without a disk** — caches, transient
+> indexes, session stores, test doubles, or a non-durable etcd-like store. If
+> you need durability across restarts, use upstream bbolt.
 
 [bbolt]: https://github.com/etcd-io/bbolt
 
@@ -145,10 +145,12 @@ db2, _ := vmbolt.Open("/tmp/snap.bmsp", 0600, nil) // Open auto-restores a BMSP 
 ```
 
 BMSP is a compact, fully-ordered, streaming format (buckets in sorted name
-order via `Tx.Cursor`, keys sorted within each bucket), so a snapshot is
-**deterministic** — saving and restoring produces a byte-identical tree.
-Snapshots are written **only when you ask** (`WriteTo`/`CopyFile`); there is no
-background persistence. Between snapshots, data is volatile.
+order via `Tx.Cursor`, keys sorted within each bucket), so the emitted snapshot
+stream is **deterministic** for the same logical bucket/key/value contents.
+Restore preserves data and ordering, but it may rebuild a different in-memory
+tree shape because restore uses bulk insert settings. Snapshots are written
+**only when you ask** (`WriteTo`/`CopyFile`); there is no background
+persistence. Between snapshots, data is volatile.
 
 ---
 
@@ -163,7 +165,15 @@ Database:
 | `Update(fn)` / `View(fn)` / `Batch(fn)` | Managed read-write / read-only / batched tx |
 | `Begin(writable)` | Manual transaction (remember to `Commit`/`Rollback`) |
 | `Restore(r)` | Rehydrate from a BMSP reader |
-| `Stats()`, `Info()`, `Logger()` | Diagnostics |
+| `Stats()`, `Info()`, `Logger()`, `IsReadOnly()` | Diagnostics and state |
+
+Options:
+
+| Field | Notes |
+|-------|-------|
+| `ReadOnly` | Reject `Update` and writable `Begin` calls |
+| `Logger` | Optional logger implementation |
+| `NoStatistics` | Disable DB stats collection |
 
 Transaction:
 
@@ -171,9 +181,10 @@ Transaction:
 |--------|-------|
 | `Bucket(name)` | Open a top-level bucket (nil if absent) |
 | `CreateBucket` / `CreateBucketIfNotExists` / `DeleteBucket` | Bucket lifecycle |
-| `ForEach(fn)` | Iterate top-level buckets (**unordered** — map iteration) |
+| `ForEach(fn)` | Iterate top-level buckets in sorted name order |
 | `Cursor()` | Sorted cursor over top-level **bucket names** (deterministic) |
 | `Size()` | Whole-DB logical size estimate |
+| `Check(options...)` | Validate the committed snapshot pinned by the transaction |
 | `WriteTo(w)` / `Copy(w)` / `CopyFile(path, mode)` | Emit a BMSP snapshot |
 | `OnCommit(fn)` | Post-commit hook |
 
@@ -194,12 +205,12 @@ Removed (disk-era machinery the pure-memory engine does not need):
 - mmap'd file, `fdatasync`/`msync`, WAL, file lock, `Mlock`, `grow`.
 - The on-disk freelist package and the node-id allocator — nodes are linked by
   direct `*node` child pointers, so there are no node ids to allocate or recycle.
-- The `cmd/bbolt` CLI and the `internal/{surgeon,guts_cli,freelist,tests}` +
-  `tests/*` disk tooling.
+- The `cmd/bbolt` CLI and disk/page-oriented internal tooling and test helpers.
 - Nested buckets — only **flat top-level** buckets are supported.
 - Disk-oriented `Options` fields (`NoSync`, `MmapFlags`, `InitialMmapSize`,
   `FreelistType`, `Mlock`, `Timeout`, …) and `DB.Sync`/`grow`/`loadFreelist`.
-- `Tx.Page` (removed); `Tx.Check` is retained as a no-op stub that returns no errors.
+- `Tx.Page` (removed); `Tx.Check` now validates the in-memory committed
+  snapshot rather than checking disk pages.
 
 Added:
 
@@ -207,6 +218,7 @@ Added:
   B+tree (branch inodes hold `*node` child pointers, path-copy COW on write).
 - BMSP snapshot format + `Open` auto-restore.
 - `Tx.Cursor()` over sorted top-level bucket names.
+- `Tx.Check()` over the published in-memory node graph.
 
 ---
 
@@ -220,7 +232,9 @@ Added:
 - **Byte slices from `Get`/`Cursor` are valid only for the transaction's
   lifetime** (they reference shared immutable storage). Copy them if you need
   them beyond the tx.
-- **`Tx.Check` is a no-op stub** (returns no errors).
+- **`Tx.Check` is structural, not durable-storage validation.** It checks the
+  committed in-memory snapshot pinned by the transaction; it does not validate a
+  disk file or crash-recovery state.
 
 ---
 
