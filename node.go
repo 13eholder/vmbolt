@@ -278,19 +278,11 @@ func (n *node) splitIndex(maxNodeSize int) int {
 }
 
 func (n *node) appendSplitIndex(maxNodeSize int) int {
-	rightMin := n.bucket.layout.appendRightMinKey
-	if rightMin < 1 {
-		rightMin = 1
-	}
+	rightMin := max(n.bucket.layout.appendRightMinKey, 1)
 
 	minKeys := n.minKeys()
-	rightCount := rightMin
-	if rightCount < minKeys {
-		rightCount = minKeys
-	}
-	if rightCount > len(n.inodes)-minKeys {
-		rightCount = len(n.inodes) - minKeys
-	}
+	rightCount := max(rightMin, minKeys)
+	rightCount = min(rightCount, len(n.inodes)-minKeys)
 
 	limit := len(n.inodes) - rightCount
 	threshold := int(float64(maxNodeSize) * n.bucket.layout.fillPercent)

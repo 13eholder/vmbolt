@@ -709,10 +709,7 @@ func BenchmarkCommitScaling(b *testing.B) {
 
 			const batchSize = 1000
 			for i := 0; i < size; i += batchSize {
-				end := i + batchSize
-				if end > size {
-					end = size
-				}
+				end := min(i+batchSize, size)
 				if err := db.Update(func(tx *bolt.Tx) error {
 					bk := tx.Bucket([]byte("b"))
 					for j := i; j < end; j++ {

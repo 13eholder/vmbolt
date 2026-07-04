@@ -2,6 +2,7 @@ package vmbolt
 
 import (
 	"io"
+	"maps"
 	"os"
 	"sort"
 	"sync/atomic"
@@ -322,9 +323,7 @@ func (tx *Tx) Commit() (err error) {
 	tx.stats.IncSpillTime(time.Since(startTime))
 
 	newBuckets := make(map[string]*bucketState, len(tx.base.buckets)+len(tx.created))
-	for name, st := range tx.base.buckets {
-		newBuckets[name] = st
-	}
+	maps.Copy(newBuckets, tx.base.buckets)
 	for name := range tx.deleted {
 		delete(newBuckets, name)
 	}
