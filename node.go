@@ -3,8 +3,6 @@ package vmbolt
 import (
 	"bytes"
 	"fmt"
-	"io"
-	"os"
 	"sort"
 )
 
@@ -171,13 +169,13 @@ func (n *node) del(key []byte) {
 
 // split breaks up a node into multiple smaller nodes, if appropriate.
 // This should only be called from the spill() function.
-func (n *node) split() []*node {
+func (n *node) split(sz int) []*node {
 	var nodes []*node
 
 	node := n
 	for {
 		// Split node into two.
-		a, b := node.splitTwo()
+		a, b := node.splitTwo(sz)
 		nodes = append(nodes, a)
 
 		// If we can't split then exit the loop.
@@ -194,11 +192,11 @@ func (n *node) split() []*node {
 
 // splitTwo breaks up a node into two smaller nodes, if appropriate.
 // This should only be called from the split() function.
-func (n *node) splitTwo() (*node, *node) {
+func (n *node) splitTwo(sz int) (*node, *node) {
 	// Ignore the split if the node doesn't have enough keys for two valid
 	// nodes or if the node can fit in a single node.
 	minKeys := n.minKeys()
-	if len(n.inodes) <= (minKeys*2) || n.sizeLessThan(defaultMaxNodeSizeBytes) {
+	if len(n.inodes) <= (minKeys*2) || n.sizeLessThan(sz) {
 		return n, nil
 	}
 
@@ -209,7 +207,7 @@ func (n *node) splitTwo() (*node, *node) {
 	} else if fillPercent > maxFillPercent {
 		fillPercent = maxFillPercent
 	}
-	threshold := int(float64(defaultMaxNodeSizeBytes) * fillPercent)
+	threshold := int(float64(sz) * fillPercent)
 
 	// Determine split position and sizes of the two nodes.
 	splitIndex, _ := n.splitIndex(threshold)
@@ -288,7 +286,7 @@ func (n *node) finalize() error {
 	}
 
 	// Split nodes into appropriate sizes. The first node will always be n.
-	var nodes = n.split()
+	var nodes = n.split(defaultMaxNodeSizeBytes)
 	for _, node := range nodes {
 		node.spilled = true
 
@@ -392,58 +390,58 @@ func (n *node) rebalance() {
 	n.parent.rebalance()
 }
 
-// dump writes the node subtree to STDERR for debugging purposes.
-func (n *node) dump() {
-	n.dumpTo(os.Stderr)
-}
+// // dump writes the node subtree to STDERR for debugging purposes.
+// func (n *node) dump() {
+// 	n.dumpTo(os.Stderr)
+// }
 
-func (n *node) dumpTo(w io.Writer) {
-	n.dumpAt(w, 0, make(map[*node]bool))
-}
+// func (n *node) dumpTo(w io.Writer) {
+// 	n.dumpAt(w, 0, make(map[*node]bool))
+// }
 
-func (n *node) dumpAt(w io.Writer, depth int, seen map[*node]bool) {
-	indent := bytes.Repeat([]byte("  "), depth)
-	if n == nil {
-		fmt.Fprintf(w, "%s<nil>\n", indent)
-		return
-	}
+// func (n *node) dumpAt(w io.Writer, depth int, seen map[*node]bool) {
+// 	indent := bytes.Repeat([]byte("  "), depth)
+// 	if n == nil {
+// 		fmt.Fprintf(w, "%s<nil>\n", indent)
+// 		return
+// 	}
 
-	typ := "branch"
-	if n.isLeaf {
-		typ = "leaf"
-	}
+// 	typ := "branch"
+// 	if n.isLeaf {
+// 		typ = "leaf"
+// 	}
 
-	fmt.Fprintf(w, "%snode=%p type=%s count=%d size=%d key=%s parent=%p bucket=%p dirty=%t spilled=%t unbalanced=%t\n",
-		indent, n, typ, len(n.inodes), n.size(), dumpBytes(n.key), n.parent, n.bucket, n.bucket != nil && n.bucket.dirty[n], n.spilled, n.unbalanced)
+// 	fmt.Fprintf(w, "%snode=%p type=%s count=%d size=%d key=%s parent=%p bucket=%p dirty=%t spilled=%t unbalanced=%t\n",
+// 		indent, n, typ, len(n.inodes), n.size(), dumpBytes(n.key), n.parent, n.bucket, n.bucket != nil && n.bucket.dirty[n], n.spilled, n.unbalanced)
 
-	if seen[n] {
-		fmt.Fprintf(w, "%s  <already seen>\n", indent)
-		return
-	}
-	seen[n] = true
+// 	if seen[n] {
+// 		fmt.Fprintf(w, "%s  <already seen>\n", indent)
+// 		return
+// 	}
+// 	seen[n] = true
 
-	for i := range n.inodes {
-		in := &n.inodes[i]
-		if n.isLeaf {
-			fmt.Fprintf(w, "%s  [%d] leaf key=%s value=%s valueLen=%d flags=%d\n",
-				indent, i, dumpBytes(in.key), dumpBytes(in.value), len(in.value), in.flags)
-		} else {
-			fmt.Fprintf(w, "%s  [%d] branch key=%s child=%p flags=%d\n",
-				indent, i, dumpBytes(in.key), in.child, in.flags)
-			if in.child != nil {
-				in.child.dumpAt(w, depth+1, seen)
-			}
-		}
-	}
-}
+// 	for i := range n.inodes {
+// 		in := &n.inodes[i]
+// 		if n.isLeaf {
+// 			fmt.Fprintf(w, "%s  [%d] leaf key=%s value=%s valueLen=%d flags=%d\n",
+// 				indent, i, dumpBytes(in.key), dumpBytes(in.value), len(in.value), in.flags)
+// 		} else {
+// 			fmt.Fprintf(w, "%s  [%d] branch key=%s child=%p flags=%d\n",
+// 				indent, i, dumpBytes(in.key), in.child, in.flags)
+// 			if in.child != nil {
+// 				in.child.dumpAt(w, depth+1, seen)
+// 			}
+// 		}
+// 	}
+// }
 
-func dumpBytes(v []byte) string {
-	const max = 16
-	if len(v) == 0 {
-		return `""`
-	}
-	if len(v) <= max {
-		return fmt.Sprintf("%q", v)
-	}
-	return fmt.Sprintf("%q...(%d bytes)", v[:max], len(v))
-}
+// func dumpBytes(v []byte) string {
+// 	const max = 16
+// 	if len(v) == 0 {
+// 		return `""`
+// 	}
+// 	if len(v) <= max {
+// 		return fmt.Sprintf("%q", v)
+// 	}
+// 	return fmt.Sprintf("%q...(%d bytes)", v[:max], len(v))
+// }

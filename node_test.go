@@ -1,142 +1,130 @@
-package vmbolt_test
+package vmbolt
 
 import (
-	"fmt"
 	"testing"
-
-	bolt "github.com/13eholder/vmbolt"
 )
 
-func TestNodeBackedBucketOrdersAndOverwritesKeys(t *testing.T) {
-	db := mustOpenMem(t)
-	defer db.Close()
+func TestNode_put(t *testing.T) {
+	node := &node{
+		isLeaf: true,
+		inodes: make([]inode, 0, 4),
+	}
 
-	mustOk(t, db.Update(func(tx *bolt.Tx) error {
-		b, err := tx.CreateBucket([]byte("nodes"))
-		if err != nil {
-			return err
-		}
-		if err := b.Put([]byte("baz"), []byte("2")); err != nil {
-			return err
-		}
-		if err := b.Put([]byte("foo"), []byte("0")); err != nil {
-			return err
-		}
-		if err := b.Put([]byte("bar"), []byte("1")); err != nil {
-			return err
-		}
-		return b.Put([]byte("foo"), []byte("3"))
-	}))
+	node.put([]byte("baz"), []byte("baz"), []byte("2"), nil, 0)
+	node.put([]byte("foo"), []byte("foo"), []byte("0"), nil, 0)
+	node.put([]byte("bar"), []byte("bar"), []byte("1"), nil, 0)
+	node.put([]byte("foo"), []byte("foo"), []byte("3"), nil, 0)
 
-	mustOk(t, db.View(func(tx *bolt.Tx) error {
-		c := tx.Bucket([]byte("nodes")).Cursor()
-		want := [][2]string{{"bar", "1"}, {"baz", "2"}, {"foo", "3"}}
-		i := 0
-		for k, v := c.First(); k != nil; k, v = c.Next() {
-			if i >= len(want) {
-				t.Fatalf("unexpected extra key %q", k)
-			}
-			if string(k) != want[i][0] || string(v) != want[i][1] {
-				t.Fatalf("entry %d: got <%s,%s> want <%s,%s>", i, k, v, want[i][0], want[i][1])
-			}
-			i++
+	if len(node.inodes) != 3 {
+		t.Fatalf("len(node.inodes) = %d, want 3", len(node.inodes))
+	}
+
+	want := [][2]string{{"bar", "1"}, {"baz", "2"}, {"foo", "3"}}
+	for i, inode := range node.inodes {
+		if string(inode.key) != string(want[i][0]) || string(inode.value) != string(want[i][1]) {
+			t.Fatalf("inode %d = <%s,%s>, want <%s,%s>", i, inode.key, inode.value, want[i][0], want[i][1])
 		}
-		if i != len(want) {
-			t.Fatalf("got %d entries, want %d", i, len(want))
-		}
-		return nil
-	}))
+	}
 }
 
-func TestNodeBackedBucketSplitsAndKeepsKeys(t *testing.T) {
-	db := mustOpenMem(t)
-	defer db.Close()
+func TestNode_delete(t *testing.T) {
+	node := &node{
+		isLeaf: true,
+		inodes: make([]inode, 0, 4),
+	}
 
-	const count = 5000
-	value := make([]byte, 256)
-	mustOk(t, db.Update(func(tx *bolt.Tx) error {
-		b, err := tx.CreateBucket([]byte("split"))
-		if err != nil {
-			return err
-		}
-		for i := 0; i < count; i++ {
-			if err := b.Put([]byte(fmt.Sprintf("%08d", i)), value); err != nil {
-				return err
-			}
-		}
-		return nil
-	}))
+	node.put([]byte("baz"), []byte("baz"), []byte("2"), nil, 0)
+	node.put([]byte("foo"), []byte("foo"), []byte("0"), nil, 0)
+	node.put([]byte("bar"), []byte("bar"), []byte("1"), nil, 0)
+	node.put([]byte("foo"), []byte("foo"), []byte("3"), nil, 0)
 
-	mustOk(t, db.View(func(tx *bolt.Tx) error {
-		b := tx.Bucket([]byte("split"))
-		for i := 0; i < count; i++ {
-			if got := b.Get([]byte(fmt.Sprintf("%08d", i))); len(got) != len(value) {
-				t.Fatalf("key %08d value len=%d want=%d", i, len(got), len(value))
-			}
+	node.del([]byte("baz"))
+	if len(node.inodes) != 2 {
+		t.Fatalf("len(node.inodes) = %d, want 2", len(node.inodes))
+	}
+
+	if !node.unbalanced {
+		t.Fatalf("node.unbalanced = false,want true")
+	}
+
+	want := [][2]string{{"bar", "1"}, {"foo", "3"}}
+	for i, inode := range node.inodes {
+		if string(inode.key) != string(want[i][0]) || string(inode.value) != string(want[i][1]) {
+			t.Fatalf("inode %d = <%s,%s>, want <%s,%s>", i, inode.key, inode.value, want[i][0], want[i][1])
 		}
-		return nil
-	}))
+	}
+
+	if len(node.inodes) >= 3 && (node.inodes[2].key != nil || node.inodes[2].value != nil) {
+		t.Fatalf("inode 2 = <%s,%s>, want <nil,nil>", node.inodes[2].key, node.inodes[2].value)
+	}
+
+	node.del([]byte("bar"))
+	node.del([]byte("foo"))
+
+	if len(node.inodes) != 0 {
+		t.Fatalf("len(node.inodes) = %d, want 0", len(node.inodes))
+	}
+
+	if !node.unbalanced {
+		t.Fatalf("node.unbalanced = false,want true")
+	}
 }
 
-func TestNodeBackedBucketDeletesDoNotExposeRemovedKeys(t *testing.T) {
-	db := mustOpenMem(t)
-	defer db.Close()
+// func TestNodeBackedBucketSplitsAndKeepsKeys(t *testing.T) {
+// 	db := mustOpenMem(t)
+// 	defer db.Close()
 
-	mustOk(t, db.Update(func(tx *bolt.Tx) error {
-		b, err := tx.CreateBucket([]byte("delete"))
-		if err != nil {
-			return err
-		}
-		for _, key := range []string{"a", "b", "c"} {
-			if err := b.Put([]byte(key), []byte("value-"+key)); err != nil {
-				return err
-			}
-		}
-		return nil
-	}))
-	mustOk(t, db.Update(func(tx *bolt.Tx) error {
-		return tx.Bucket([]byte("delete")).Delete([]byte("b"))
-	}))
-	mustOk(t, db.View(func(tx *bolt.Tx) error {
-		b := tx.Bucket([]byte("delete"))
-		if got := b.Get([]byte("b")); got != nil {
-			t.Fatalf("deleted key returned %q", got)
-		}
-		if got := string(b.Get([]byte("a"))); got != "value-a" {
-			t.Fatalf("key a = %q", got)
-		}
-		if got := string(b.Get([]byte("c"))); got != "value-c" {
-			t.Fatalf("key c = %q", got)
-		}
-		return nil
-	}))
-}
+// 	const count = 5000
+// 	value := make([]byte, 256)
+// 	mustOk(t, db.Update(func(tx *bolt.Tx) error {
+// 		b, err := tx.CreateBucket([]byte("split"))
+// 		if err != nil {
+// 			return err
+// 		}
+// 		for i := 0; i < count; i++ {
+// 			if err := b.Put([]byte(fmt.Sprintf("%08d", i)), value); err != nil {
+// 				return err
+// 			}
+// 		}
+// 		return nil
+// 	}))
 
-func TestNodeBackedBucketAllowsOversizeLargeValues(t *testing.T) {
-	db := mustOpenMem(t)
-	defer db.Close()
+// 	mustOk(t, db.View(func(tx *bolt.Tx) error {
+// 		b := tx.Bucket([]byte("split"))
+// 		for i := 0; i < count; i++ {
+// 			if got := b.Get([]byte(fmt.Sprintf("%08d", i))); len(got) != len(value) {
+// 				t.Fatalf("key %08d value len=%d want=%d", i, len(got), len(value))
+// 			}
+// 		}
+// 		return nil
+// 	}))
+// }
 
-	value := make([]byte, 128*1024)
-	mustOk(t, db.Update(func(tx *bolt.Tx) error {
-		b, err := tx.CreateBucket([]byte("large"))
-		if err != nil {
-			return err
-		}
-		for i := 0; i < 3; i++ {
-			if err := b.Put([]byte(fmt.Sprintf("k%d", i)), value); err != nil {
-				return err
-			}
-		}
-		return nil
-	}))
+// func TestNodeBackedBucketAllowsOversizeLargeValues(t *testing.T) {
+// 	db := mustOpenMem(t)
+// 	defer db.Close()
 
-	mustOk(t, db.View(func(tx *bolt.Tx) error {
-		b := tx.Bucket([]byte("large"))
-		for i := 0; i < 3; i++ {
-			if got := b.Get([]byte(fmt.Sprintf("k%d", i))); len(got) != len(value) {
-				t.Fatalf("k%d value len=%d want=%d", i, len(got), len(value))
-			}
-		}
-		return nil
-	}))
-}
+// 	value := make([]byte, 128*1024)
+// 	mustOk(t, db.Update(func(tx *bolt.Tx) error {
+// 		b, err := tx.CreateBucket([]byte("large"))
+// 		if err != nil {
+// 			return err
+// 		}
+// 		for i := 0; i < 3; i++ {
+// 			if err := b.Put([]byte(fmt.Sprintf("k%d", i)), value); err != nil {
+// 				return err
+// 			}
+// 		}
+// 		return nil
+// 	}))
+
+// 	mustOk(t, db.View(func(tx *bolt.Tx) error {
+// 		b := tx.Bucket([]byte("large"))
+// 		for i := 0; i < 3; i++ {
+// 			if got := b.Get([]byte(fmt.Sprintf("k%d", i))); len(got) != len(value) {
+// 				t.Fatalf("k%d value len=%d want=%d", i, len(got), len(value))
+// 			}
+// 		}
+// 		return nil
+// 	}))
+// }

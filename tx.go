@@ -19,7 +19,7 @@ import (
 type Tx struct {
 	writable bool
 	managed  bool
-	db       *DB
+	db       *DB // 只有在事务存在时才会被设置,tx.Close()后会被置为nil
 
 	base *dbState
 
@@ -108,8 +108,9 @@ func (tx *Tx) Inspect() BucketStructure {
 }
 
 // Cursor returns a directory cursor over the top-level bucket names in sorted order.
+// Tx关闭后调用会返回空Cursor,调用对应方法会Panic,和bbolt语义兼容
 func (tx *Tx) Cursor() *Cursor {
-	if tx.db == nil {
+	if tx.closed() {
 		return &Cursor{}
 	}
 	nameSet := map[string]struct{}{}
@@ -136,7 +137,7 @@ func (tx *Tx) Cursor() *Cursor {
 
 // Bucket retrieves a top-level bucket by name, opening a tx-local context for it.
 func (tx *Tx) Bucket(name []byte) *Bucket {
-	if tx.db == nil {
+	if tx.closed() {
 		return nil
 	}
 	key := string(name)
@@ -157,7 +158,7 @@ func (tx *Tx) Bucket(name []byte) *Bucket {
 
 // CreateBucket creates a new top-level bucket and returns a tx-local handle to it.
 func (tx *Tx) CreateBucket(name []byte) (*Bucket, error) {
-	if tx.db == nil {
+	if tx.closed() {
 		return nil, berrors.ErrTxClosed
 	}
 	if !tx.writable {
@@ -188,7 +189,7 @@ func (tx *Tx) CreateBucket(name []byte) (*Bucket, error) {
 
 // CreateBucketIfNotExists creates a new bucket if it doesn't already exist.
 func (tx *Tx) CreateBucketIfNotExists(name []byte) (*Bucket, error) {
-	if tx.db == nil {
+	if tx.closed() {
 		return nil, berrors.ErrTxClosed
 	}
 	if !tx.writable {
@@ -205,7 +206,7 @@ func (tx *Tx) CreateBucketIfNotExists(name []byte) (*Bucket, error) {
 
 // DeleteBucket deletes a top-level bucket.
 func (tx *Tx) DeleteBucket(name []byte) error {
-	if tx.db == nil {
+	if tx.closed() {
 		return berrors.ErrTxClosed
 	}
 	if !tx.writable {
@@ -230,7 +231,7 @@ func (tx *Tx) DeleteBucket(name []byte) error {
 
 // ForEach executes a function for each top-level bucket.
 func (tx *Tx) ForEach(fn func(name []byte, b *Bucket) error) error {
-	if tx.db == nil {
+	if tx.closed() {
 		return berrors.ErrTxClosed
 	}
 	names := make([]string, 0, len(tx.base.buckets)+len(tx.created))
@@ -290,7 +291,7 @@ func (tx *Tx) Commit() (err error) {
 	}
 
 	Assert(!tx.managed, "managed tx commit not allowed")
-	if tx.db == nil {
+	if tx.closed() {
 		return berrors.ErrTxClosed
 	}
 	if !tx.writable {
@@ -345,7 +346,7 @@ func (tx *Tx) Commit() (err error) {
 // Rollback closes the transaction and ignores all previous updates.
 func (tx *Tx) Rollback() error {
 	Assert(!tx.managed, "managed tx rollback not allowed")
-	if tx.db == nil {
+	if tx.closed() {
 		return berrors.ErrTxClosed
 	}
 	tx.rollback()
@@ -353,14 +354,14 @@ func (tx *Tx) Rollback() error {
 }
 
 func (tx *Tx) rollback() {
-	if tx.db == nil {
+	if tx.closed() {
 		return
 	}
 	tx.close()
 }
 
 func (tx *Tx) close() {
-	if tx.db == nil {
+	if tx.closed() {
 		return
 	}
 	if tx.writable {
@@ -380,6 +381,10 @@ func (tx *Tx) close() {
 	tx.bctx = nil
 	tx.created = nil
 	tx.deleted = nil
+}
+
+func (tx *Tx) closed() bool {
+	return tx.db == nil
 }
 
 // Copy writes the entire database to a writer as a BMSP snapshot (see snapshot.go).
