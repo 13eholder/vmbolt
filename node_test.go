@@ -1,6 +1,8 @@
 package vmbolt
 
 import (
+	"fmt"
+	"path/filepath"
 	"testing"
 )
 
@@ -67,6 +69,346 @@ func TestNode_delete(t *testing.T) {
 
 	if !node.unbalanced {
 		t.Fatalf("node.unbalanced = false,want true")
+	}
+}
+
+func TestDefaultBucketLayoutNodeSizes(t *testing.T) {
+	db, err := Open(filepath.Join(t.TempDir(), "default-layout.db"), 0600, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	if err := db.Update(func(tx *Tx) error {
+		b, err := tx.CreateBucket([]byte("key"))
+		if err != nil {
+			return err
+		}
+		if got := b.layout.fillPercent; got != DefaultFillPercent {
+			t.Fatalf("default fill percent = %f, want %f", got, DefaultFillPercent)
+		}
+		if got := b.layout.leafMaxNodeSize; got != defaultLeafMaxNodeSizeBytes {
+			t.Fatalf("default leaf node size = %d, want %d", got, defaultLeafMaxNodeSizeBytes)
+		}
+		if got := b.layout.branchMaxNodeSize; got != defaultBranchMaxNodeSizeBytes {
+			t.Fatalf("default branch node size = %d, want %d", got, defaultBranchMaxNodeSizeBytes)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestAppendModeSplitsLeavesBounded(t *testing.T) {
+	const leafLimit = 256
+
+	db, err := Open(filepath.Join(t.TempDir(), "append.db"), 0600, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	if err := db.Update(func(tx *Tx) error {
+		b, err := tx.CreateBucket([]byte("key"))
+		if err != nil {
+			return err
+		}
+		b.SetAppendOptimized()
+		b.SetLeafNodeSize(leafLimit)
+		b.SetBranchNodeSize(256)
+		value := []byte("0123456789abcdef")
+		for i := 0; i < 200; i++ {
+			if err := b.Put([]byte(fmt.Sprintf("%08d", i)), value); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := db.View(func(tx *Tx) error {
+		for err := range tx.Check() {
+			t.Fatal(err)
+		}
+		var maxLeaf int
+		tx.Bucket([]byte("key")).forEachNode(func(n *node, _ int) {
+			if !n.isLeaf {
+				return
+			}
+			if sz := n.size(); sz > maxLeaf {
+				maxLeaf = sz
+			}
+		})
+		if maxLeaf > leafLimit {
+			t.Fatalf("leaf size %d exceeds limit %d", maxLeaf, leafLimit)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestBucketLayoutPersistsAcrossTransactions(t *testing.T) {
+	const (
+		leafLimit   = 256
+		branchLimit = 512
+	)
+
+	db, err := Open(filepath.Join(t.TempDir(), "layout-persist.db"), 0600, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	if err := db.Update(func(tx *Tx) error {
+		_, err := tx.CreateBucket([]byte("key"))
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := db.Update(func(tx *Tx) error {
+		b := tx.Bucket([]byte("key"))
+		b.SetAppendOptimized()
+		b.SetLeafNodeSize(leafLimit)
+		b.SetBranchNodeSize(branchLimit)
+		b.SetAppendRightMinKeys(3)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := db.Update(func(tx *Tx) error {
+		b := tx.Bucket([]byte("key"))
+		if b.layout.mode != BucketModeAppend {
+			t.Fatalf("mode = %d, want append", b.layout.mode)
+		}
+		if b.FillPercent != 1.0 {
+			t.Fatalf("fill percent = %f, want 1.0", b.FillPercent)
+		}
+		if b.layout.fillPercent != 1.0 {
+			t.Fatalf("layout fill percent = %f, want 1.0", b.layout.fillPercent)
+		}
+		if b.layout.leafMaxNodeSize != leafLimit {
+			t.Fatalf("leaf node size = %d, want %d", b.layout.leafMaxNodeSize, leafLimit)
+		}
+		if b.layout.branchMaxNodeSize != branchLimit {
+			t.Fatalf("branch node size = %d, want %d", b.layout.branchMaxNodeSize, branchLimit)
+		}
+		if b.layout.appendRightMinKey != 3 {
+			t.Fatalf("append right min keys = %d, want 3", b.layout.appendRightMinKey)
+		}
+
+		value := []byte("0123456789abcdef")
+		for i := 0; i < 200; i++ {
+			if err := b.Put([]byte(fmt.Sprintf("%08d", i)), value); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := db.View(func(tx *Tx) error {
+		for err := range tx.Check() {
+			t.Fatalf("check: %v", err)
+		}
+		var maxLeaf int
+		tx.Bucket([]byte("key")).forEachNode(func(n *node, _ int) {
+			if !n.isLeaf {
+				return
+			}
+			if sz := n.size(); sz > maxLeaf {
+				maxLeaf = sz
+			}
+		})
+		if maxLeaf > leafLimit {
+			t.Fatalf("leaf size %d exceeds persisted limit %d", maxLeaf, leafLimit)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestAppendModeCompactRemovesEmptyLeftNodes(t *testing.T) {
+	const (
+		nKeys     = 200
+		keepKeys  = 4
+		leafLimit = 256
+	)
+
+	db, err := Open(filepath.Join(t.TempDir(), "append-compact-empty.db"), 0600, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	value := []byte("0123456789abcdef")
+	if err := db.Update(func(tx *Tx) error {
+		b, err := tx.CreateBucket([]byte("key"))
+		if err != nil {
+			return err
+		}
+		b.SetAppendOptimized()
+		b.SetLeafNodeSize(leafLimit)
+		b.SetBranchNodeSize(leafLimit)
+		for i := 0; i < nKeys; i++ {
+			if err := b.Put([]byte(fmt.Sprintf("%08d", i)), value); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := db.Update(func(tx *Tx) error {
+		b := tx.Bucket([]byte("key"))
+		for i := 0; i < nKeys-keepKeys; i++ {
+			if err := b.Delete([]byte(fmt.Sprintf("%08d", i))); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := db.View(func(tx *Tx) error {
+		for err := range tx.Check() {
+			t.Fatalf("check: %v", err)
+		}
+		b := tx.Bucket([]byte("key"))
+		for i := nKeys - keepKeys; i < nKeys; i++ {
+			if got := b.Get([]byte(fmt.Sprintf("%08d", i))); string(got) != string(value) {
+				t.Fatalf("key %08d value = %q, want %q", i, got, value)
+			}
+		}
+		b.forEachNode(func(n *node, depth int) {
+			if depth > 0 && len(n.inodes) == 0 {
+				t.Fatalf("found empty non-root node at depth %d", depth)
+			}
+		})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestAppendModeIncrementalLeavesBounded verifies the intended use case
+// (small appends spread across many txns, like etcd UnsafeSeqPut): every
+// committed leaf stays under the configured node-size limit, and the tree still
+// passes Tx.Check.
+func TestAppendModeIncrementalLeavesBounded(t *testing.T) {
+	const (
+		nKeys       = 400
+		leafLimit   = 256
+		branchLimit = 256
+	)
+	db, err := Open(filepath.Join(t.TempDir(), "append-incr.db"), 0600, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	if err := db.Update(func(tx *Tx) error {
+		_, err := tx.CreateBucket([]byte("key"))
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	value := []byte("0123456789abcdef")
+	for i := 0; i < nKeys; i++ {
+		if err := db.Update(func(tx *Tx) error {
+			b := tx.Bucket([]byte("key"))
+			b.SetAppendOptimized()
+			b.SetLeafNodeSize(leafLimit)
+			b.SetBranchNodeSize(branchLimit)
+			return b.Put([]byte(fmt.Sprintf("%08d", i)), value)
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if err := db.View(func(tx *Tx) error {
+		for err := range tx.Check() {
+			t.Fatalf("check: %v", err)
+		}
+		var leaves, maxLeaf int
+		tx.Bucket([]byte("key")).forEachNode(func(n *node, _ int) {
+			if !n.isLeaf {
+				return
+			}
+			leaves++
+			if sz := n.size(); sz > maxLeaf {
+				maxLeaf = sz
+			}
+		})
+		// Each leaf must respect the configured size limit.
+		if maxLeaf > leafLimit {
+			t.Fatalf("leaf size %d exceeds limit %d (leaves=%d)",
+				maxLeaf, leafLimit, leaves)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestBTreeModeLeavesBounded is a regression guard: the default BucketModeBTree
+// path still respects explicit node-size limits under heavy splits.
+func TestBTreeModeLeavesBounded(t *testing.T) {
+	const leafLimit = 256
+
+	db, err := Open(filepath.Join(t.TempDir(), "btree.db"), 0600, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	if err := db.Update(func(tx *Tx) error {
+		b, err := tx.CreateBucket([]byte("key"))
+		if err != nil {
+			return err
+		}
+		// Explicitly default mode + small node size to force many splits.
+		b.SetMode(BucketModeBTree)
+		b.SetLeafNodeSize(leafLimit)
+		b.SetBranchNodeSize(256)
+		value := []byte("0123456789abcdef")
+		for i := 0; i < 200; i++ {
+			if err := b.Put([]byte(fmt.Sprintf("%08d", i)), value); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := db.View(func(tx *Tx) error {
+		for err := range tx.Check() {
+			t.Fatalf("check: %v", err)
+		}
+		var maxLeaf int
+		tx.Bucket([]byte("key")).forEachNode(func(n *node, _ int) {
+			if !n.isLeaf {
+				return
+			}
+			if sz := n.size(); sz > maxLeaf {
+				maxLeaf = sz
+			}
+		})
+		if maxLeaf > leafLimit {
+			t.Fatalf("leaf size %d exceeds limit %d", maxLeaf, leafLimit)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
 	}
 }
 

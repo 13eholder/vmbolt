@@ -56,7 +56,8 @@ type DB struct {
 // subtrees are shared by pointer across generations and a commit publishes a
 // new root pointer in O(log N) path-copy work.
 type bucketState struct {
-	root *node
+	root   *node
+	layout bucketLayout
 }
 
 // dbState is the immutable, globally-published database view pinned by every

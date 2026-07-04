@@ -22,6 +22,35 @@ const (
 // DefaultFillPercent is the percentage that split nodes are filled.
 const DefaultFillPercent = 0.9
 
+// BucketMode controls the split/rebalance policy used by a bucket.
+type BucketMode uint8
+
+const (
+	// BucketModeBTree uses the general-purpose B+tree split/rebalance policy.
+	BucketModeBTree BucketMode = iota
+	// BucketModeAppend optimizes for monotonically increasing keys. Splits keep
+	// the left node full and leave a small right node for future appends.
+	BucketModeAppend
+)
+
+type bucketLayout struct {
+	mode              BucketMode
+	fillPercent       float64
+	leafMaxNodeSize   int
+	branchMaxNodeSize int
+	appendRightMinKey int
+}
+
+func defaultBucketLayout() bucketLayout {
+	return bucketLayout{
+		mode:              BucketModeBTree,
+		fillPercent:       DefaultFillPercent,
+		leafMaxNodeSize:   defaultLeafMaxNodeSizeBytes,
+		branchMaxNodeSize: defaultBranchMaxNodeSizeBytes,
+		appendRightMinKey: 1,
+	}
+}
+
 // Bucket is a tx-local handle to one top-level B+tree. A Bucket is never shared
 // across transactions.
 type Bucket struct {
@@ -32,17 +61,29 @@ type Bucket struct {
 	dirty    map[*node]bool // set of nodes copied/created in this tx (write tx only)
 
 	// FillPercent sets the threshold for filling nodes when they split. It is
-	// non-persisted and must be set per tx.
+	// mirrored into bucket-level metadata before split/publish so direct bbolt-
+	// style assignment remains supported.
 	FillPercent float64
+
+	layout      bucketLayout
+	layoutDirty bool
 }
 
 // newBucket creates a tx-local Bucket bound to a top-level bucket name. The
 // committed state is resolved on demand from the tx's pinned dbState.
 func newBucket(tx *Tx, name string) *Bucket {
+	layout := defaultBucketLayout()
+	if tx != nil && tx.base != nil {
+		if st := tx.base.buckets[name]; st != nil {
+			layout = st.layout
+			layout = normalizeBucketLayout(layout)
+		}
+	}
 	b := &Bucket{
 		tx:          tx,
 		name:        name,
-		FillPercent: DefaultFillPercent,
+		FillPercent: layout.fillPercent,
+		layout:      layout,
 	}
 	if tx.writable {
 		b.dirty = make(map[*node]bool)
@@ -126,6 +167,119 @@ func (b *Bucket) Name() string {
 // Writable returns whether the bucket is writable.
 func (b *Bucket) Writable() bool {
 	return b.tx.writable
+}
+
+// SetFillPercent sets the target fill percentage used when splitting BTree
+// nodes. Values outside the supported range are clamped.
+func (b *Bucket) SetFillPercent(fillPercent float64) {
+	b.setFillPercent(fillPercent)
+	b.layoutDirty = true
+}
+
+func (b *Bucket) setFillPercent(fillPercent float64) {
+	b.layout.fillPercent = clampFillPercent(fillPercent)
+	b.FillPercent = b.layout.fillPercent
+}
+
+func (b *Bucket) syncFillPercent() {
+	b.layout.fillPercent = clampFillPercent(b.FillPercent)
+	b.FillPercent = b.layout.fillPercent
+}
+
+// SetMode sets the bucket's split/rebalance policy. On writable transactions
+// the setting is committed as bucket metadata and reused by later transactions.
+func (b *Bucket) SetMode(mode BucketMode) {
+	switch mode {
+	case BucketModeBTree, BucketModeAppend:
+		b.layout.mode = mode
+	default:
+		b.layout.mode = BucketModeBTree
+	}
+	b.layoutDirty = true
+}
+
+// SetLeafNodeSize sets the leaf-node split threshold for this bucket.
+// Non-positive values keep the existing threshold. On writable transactions the
+// setting is committed as bucket metadata and reused by later transactions.
+func (b *Bucket) SetLeafNodeSize(maxBytes int) {
+	if maxBytes > 0 {
+		b.layout.leafMaxNodeSize = normalizeNodeSize(maxBytes)
+		b.layoutDirty = true
+	}
+}
+
+// SetBranchNodeSize sets the branch-node split threshold for this bucket.
+// Non-positive values keep the existing threshold. On writable transactions the
+// setting is committed as bucket metadata and reused by later transactions.
+func (b *Bucket) SetBranchNodeSize(maxBytes int) {
+	if maxBytes > 0 {
+		b.layout.branchMaxNodeSize = normalizeNodeSize(maxBytes)
+		b.layoutDirty = true
+	}
+}
+
+// SetAppendRightMinKeys sets the minimum number of entries kept in the right
+// node after an append split. Values below one are clamped to one. On writable
+// transactions the setting is committed as bucket metadata and reused by later
+// transactions.
+func (b *Bucket) SetAppendRightMinKeys(minKeys int) {
+	if minKeys < 1 {
+		minKeys = 1
+	}
+	b.layout.appendRightMinKey = minKeys
+	b.layoutDirty = true
+}
+
+// SetAppendOptimized enables append-oriented splitting for monotonically
+// increasing keys.
+func (b *Bucket) SetAppendOptimized() {
+	b.SetMode(BucketModeAppend)
+	b.SetFillPercent(1.0)
+}
+
+func clampFillPercent(fillPercent float64) float64 {
+	if fillPercent < minFillPercent {
+		return minFillPercent
+	}
+	if fillPercent > maxFillPercent {
+		return maxFillPercent
+	}
+	return fillPercent
+}
+
+func normalizeBucketLayout(layout bucketLayout) bucketLayout {
+	switch layout.mode {
+	case BucketModeBTree, BucketModeAppend:
+	default:
+		layout.mode = BucketModeBTree
+	}
+	if layout.fillPercent == 0 {
+		layout.fillPercent = DefaultFillPercent
+	} else {
+		layout.fillPercent = clampFillPercent(layout.fillPercent)
+	}
+	if layout.leafMaxNodeSize <= 0 {
+		layout.leafMaxNodeSize = defaultLeafMaxNodeSizeBytes
+	} else {
+		layout.leafMaxNodeSize = normalizeNodeSize(layout.leafMaxNodeSize)
+	}
+	if layout.branchMaxNodeSize <= 0 {
+		layout.branchMaxNodeSize = defaultBranchMaxNodeSizeBytes
+	} else {
+		layout.branchMaxNodeSize = normalizeNodeSize(layout.branchMaxNodeSize)
+	}
+	if layout.appendRightMinKey < 1 {
+		layout.appendRightMinKey = 1
+	}
+	return layout
+}
+
+func normalizeNodeSize(sz int) int {
+	minSize := nodeHeaderOverheadBytes + minKeysPerNode*nodeInodeOverheadBytes
+	if sz < minSize {
+		return minSize
+	}
+	return sz
 }
 
 // Cursor creates a cursor associated with the bucket.
@@ -266,6 +420,7 @@ func (b *Bucket) spill() error {
 	if b.rootNode == nil {
 		return nil
 	}
+	b.syncFillPercent()
 	if err := b.rootNode.finalize(); err != nil {
 		return err
 	}
@@ -285,12 +440,22 @@ func (b *Bucket) rebalance() {
 // materialized root (now immutable by convention) is published. Publishing is
 // O(1): a new root pointer, with unchanged subtrees shared by pointer.
 func (b *Bucket) publishRoot() *bucketState {
-	if b.rootNode == nil {
+	if b.rootNode == nil && !b.layoutDirty {
 		return b.baseState()
 	}
 	root := b.rootNode
-	b.detachPublishedNodes()
-	return &bucketState{root: root}
+	if root == nil {
+		if bs := b.baseState(); bs != nil {
+			root = bs.root
+		}
+	} else {
+		b.detachPublishedNodes()
+	}
+	b.syncFillPercent()
+	return &bucketState{
+		root:   root,
+		layout: normalizeBucketLayout(b.layout),
+	}
 }
 
 // detachPublishedNodes removes tx-local back references from nodes that are

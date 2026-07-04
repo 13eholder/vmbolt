@@ -144,6 +144,32 @@ func TestBucket_Put_ValueMustRemainValidForTx(t *testing.T) {
 	}
 }
 
+func TestBucket_LayoutSetters(t *testing.T) {
+	db := mustCreateDB(t)
+
+	if err := db.Update(func(tx *bolt.Tx) error {
+		b, err := tx.CreateBucket([]byte("widgets"))
+		if err != nil {
+			return err
+		}
+
+		b.SetFillPercent(0)
+		assert.Equal(t, 0.1, b.FillPercent)
+		b.SetFillPercent(1.5)
+		assert.Equal(t, 1.0, b.FillPercent)
+
+		b.SetMode(bolt.BucketModeAppend)
+		b.SetLeafNodeSize(2 << 20)
+		b.SetBranchNodeSize(256 << 10)
+		b.SetAppendOptimized()
+		assert.Equal(t, 1.0, b.FillPercent)
+
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // Ensure that a bucket can rewrite a key in the same transaction.
 func TestBucket_Put_Repeat(t *testing.T) {
 	db := mustCreateDB(t)

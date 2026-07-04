@@ -7,12 +7,17 @@ import (
 )
 
 const (
-	defaultMaxNodeSizeBytes  = 1024 * 1024
-	defaultMinNodeMergeBytes = defaultMaxNodeSizeBytes / 4
-	nodeHeaderOverheadBytes  = 32
-	nodeInodeOverheadBytes   = 24
-	minKeysPerNode           = 2
+	defaultLeafMaxNodeSizeBytes   = 1024 * 1024
+	defaultBranchMaxNodeSizeBytes = 16 * 1024
+	defaultMinNodeMergeBytes      = defaultLeafMaxNodeSizeBytes / 4
+	nodeHeaderOverheadBytes       = 32
+	nodeInodeOverheadBytes        = 24
+	minKeysPerNode                = 2
 )
+
+func inodeSize(in inode) int {
+	return nodeInodeOverheadBytes + len(in.key) + len(in.value)
+}
 
 // inode is one entry in a B+tree node.
 // Leaf nodes use key/value (child == nil); branch nodes use key/child
@@ -38,6 +43,7 @@ type node struct {
 	key        []byte
 	parent     *node
 	inodes     []inode
+	appendHint bool
 }
 
 // root returns the top-level node this node is attached to.
@@ -60,8 +66,7 @@ func (n *node) minKeys() int {
 func (n *node) size() int {
 	sz := nodeHeaderOverheadBytes
 	for i := 0; i < len(n.inodes); i++ {
-		item := &n.inodes[i]
-		sz += nodeInodeOverheadBytes + len(item.key) + len(item.value)
+		sz += inodeSize(n.inodes[i])
 	}
 	return sz
 }
@@ -70,13 +75,19 @@ func (n *node) size() int {
 func (n *node) sizeLessThan(v int) bool {
 	sz := nodeHeaderOverheadBytes
 	for i := 0; i < len(n.inodes); i++ {
-		item := &n.inodes[i]
-		sz += nodeInodeOverheadBytes + len(item.key) + len(item.value)
+		sz += inodeSize(n.inodes[i])
 		if sz >= v {
 			return false
 		}
 	}
 	return true
+}
+
+func (n *node) maxNodeSize() int {
+	if n.isLeaf {
+		return n.bucket.layout.leafMaxNodeSize
+	}
+	return n.bucket.layout.branchMaxNodeSize
 }
 
 // childAt returns the child node at a given index, materializing (COW) the
@@ -131,6 +142,7 @@ func (n *node) put(oldKey, newKey, value []byte, child *node, flags uint32) {
 	}
 
 	// Find insertion index.
+	oldLen := len(n.inodes)
 	index := sort.Search(len(n.inodes), func(i int) bool { return bytes.Compare(n.inodes[i].key, oldKey) != -1 })
 
 	// Add capacity and shift nodes if we don't have an exact match and need to insert.
@@ -139,6 +151,7 @@ func (n *node) put(oldKey, newKey, value []byte, child *node, flags uint32) {
 		n.inodes = append(n.inodes, inode{})
 		copy(n.inodes[index+1:], n.inodes[index:])
 	}
+	n.appendHint = !exact && index == oldLen
 
 	inode := &n.inodes[index]
 	inode.flags = flags
@@ -200,17 +213,7 @@ func (n *node) splitTwo(sz int) (*node, *node) {
 		return n, nil
 	}
 
-	// Determine the threshold before starting a new node.
-	var fillPercent = n.bucket.FillPercent
-	if fillPercent < minFillPercent {
-		fillPercent = minFillPercent
-	} else if fillPercent > maxFillPercent {
-		fillPercent = maxFillPercent
-	}
-	threshold := int(float64(sz) * fillPercent)
-
-	// Determine split position and sizes of the two nodes.
-	splitIndex, _ := n.splitIndex(threshold)
+	splitIndex := n.splitIndex(sz)
 
 	// Split node into two separate nodes.
 	// If there's no parent then we'll need to create one.
@@ -232,7 +235,10 @@ func (n *node) splitTwo(sz int) (*node, *node) {
 	}
 	n.inodes = leftInodes
 	next.inodes = rightInodes
-
+	if !n.isLeaf {
+		n.reparentDirtyChildren(n)
+		next.reparentDirtyChildren(next)
+	}
 	// Update the statistics.
 	n.bucket.tx.stats.IncSplit(1)
 
@@ -242,15 +248,21 @@ func (n *node) splitTwo(sz int) (*node, *node) {
 // splitIndex finds the position where a node will fill a given threshold.
 // It returns the index as well as the size of the first node.
 // This is only be called from split().
-func (n *node) splitIndex(threshold int) (index, sz int) {
-	sz = nodeHeaderOverheadBytes
+func (n *node) splitIndex(maxNodeSize int) int {
+	if n.bucket.layout.mode == BucketModeAppend && n.appendHint {
+		return n.appendSplitIndex(maxNodeSize)
+	}
+
+	threshold := int(float64(maxNodeSize) * n.bucket.layout.fillPercent)
+	index := 0
+	sz := nodeHeaderOverheadBytes
 
 	// Loop until we only have the minimum number of keys required for the second node.
 	minKeys := n.minKeys()
 	for i := 0; i < len(n.inodes)-minKeys; i++ {
 		index = i
 		inode := n.inodes[i]
-		elsize := nodeInodeOverheadBytes + len(inode.key) + len(inode.value)
+		elsize := inodeSize(inode)
 
 		// If we have at least the minimum number of keys and adding another
 		// node would put us over the threshold then exit and return.
@@ -262,7 +274,52 @@ func (n *node) splitIndex(threshold int) (index, sz int) {
 		sz += elsize
 	}
 
-	return
+	return index
+}
+
+func (n *node) appendSplitIndex(maxNodeSize int) int {
+	rightMin := n.bucket.layout.appendRightMinKey
+	if rightMin < 1 {
+		rightMin = 1
+	}
+
+	minKeys := n.minKeys()
+	rightCount := rightMin
+	if rightCount < minKeys {
+		rightCount = minKeys
+	}
+	if rightCount > len(n.inodes)-minKeys {
+		rightCount = len(n.inodes) - minKeys
+	}
+
+	limit := len(n.inodes) - rightCount
+	threshold := int(float64(maxNodeSize) * n.bucket.layout.fillPercent)
+	index := minKeys
+	sz := nodeHeaderOverheadBytes
+	for i := 0; i < limit; i++ {
+		elsize := inodeSize(n.inodes[i])
+		if i >= minKeys && sz+elsize > threshold {
+			break
+		}
+		sz += elsize
+		index = i + 1
+	}
+	if index < minKeys {
+		return minKeys
+	}
+	if index > limit {
+		return limit
+	}
+	return index
+}
+
+func (n *node) reparentDirtyChildren(parent *node) {
+	for i := range n.inodes {
+		child := n.inodes[i].child
+		if child != nil && n.bucket.dirty[child] {
+			child.parent = parent
+		}
+	}
 }
 
 // finalize spills the subtree under n: it recursively finalizes copied children,
@@ -276,17 +333,21 @@ func (n *node) finalize() error {
 
 	// Spill copied children first (descend via inodes.child for nodes that this
 	// tx has materialized). Published (shared) children need no work.
+	children := make([]*node, 0, len(n.inodes))
 	for i := range n.inodes {
 		c := n.inodes[i].child
 		if c != nil && n.bucket.dirty[c] {
-			if err := c.finalize(); err != nil {
-				return err
-			}
+			children = append(children, c)
+		}
+	}
+	for _, c := range children {
+		if err := c.finalize(); err != nil {
+			return err
 		}
 	}
 
 	// Split nodes into appropriate sizes. The first node will always be n.
-	var nodes = n.split(defaultMaxNodeSizeBytes)
+	var nodes = n.split(n.maxNodeSize())
 	for _, node := range nodes {
 		node.spilled = true
 
@@ -327,39 +388,27 @@ func (n *node) rebalance() {
 	// Update statistics.
 	n.bucket.tx.stats.IncRebalance(1)
 
-	// Ignore if node is above threshold (25% when FillPercent is set to DefaultFillPercent) and has enough keys.
-	var threshold = defaultMinNodeMergeBytes
-	if n.size() > threshold && len(n.inodes) > n.minKeys() {
-		return
-	}
-
 	// Root node has special handling.
 	if n.parent == nil {
-		// If root node is a branch and only has one node then collapse it.
-		if !n.isLeaf && len(n.inodes) == 1 {
-			// Move root's child up.
-			child := n.childAt(0)
-			n.isLeaf = child.isLeaf
-			n.inodes = child.inodes[:]
-
-			// Reparent all child nodes being moved.
-			for _, inode := range n.inodes {
-				if inode.child != nil && n.bucket.dirty[inode.child] {
-					inode.child.parent = n
-				}
-			}
-
-			// Detach old child.
-			child.parent = nil
-		}
-
+		n.collapseRoot()
 		return
 	}
 
-	// If node has no keys then just remove it.
+	// Empty nodes must always be removed, even in append mode. Append mode only
+	// skips low-fill sibling merge; it cannot keep empty children reachable.
 	if n.numChildren() == 0 {
 		n.parent.del(n.key)
 		n.parent.rebalance()
+		return
+	}
+
+	if n.bucket.layout.mode == BucketModeAppend {
+		return
+	}
+
+	// Ignore if node is above threshold (25% when FillPercent is set to DefaultFillPercent) and has enough keys.
+	var threshold = defaultMinNodeMergeBytes
+	if n.size() > threshold && len(n.inodes) > n.minKeys() {
 		return
 	}
 
@@ -388,6 +437,29 @@ func (n *node) rebalance() {
 	leftNode.inodes = append(leftNode.inodes, rightNode.inodes...)
 	n.parent.del(rightNode.key)
 	n.parent.rebalance()
+}
+
+func (n *node) collapseRoot() {
+	if n.isLeaf {
+		return
+	}
+	if len(n.inodes) == 0 {
+		n.isLeaf = true
+		return
+	}
+	if len(n.inodes) != 1 {
+		return
+	}
+
+	child := n.childAt(0)
+	n.isLeaf = child.isLeaf
+	n.inodes = child.inodes[:]
+	for _, inode := range n.inodes {
+		if inode.child != nil && n.bucket.dirty[inode.child] {
+			inode.child.parent = n
+		}
+	}
+	child.parent = nil
 }
 
 // // dump writes the node subtree to STDERR for debugging purposes.
