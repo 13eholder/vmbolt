@@ -27,7 +27,8 @@ func TestEtcdKeyBucketLiveRevisionsSurviveCompactionLikeDeletes(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		b.SetAppendOptimized()
+		b.SetMode(BucketModeBTree)
+		b.SetFillPercent(0.9)
 		for rev := 1; rev <= total; rev++ {
 			if rev%liveEvery == 0 || rev == 213498 {
 				live[rev] = struct{}{}

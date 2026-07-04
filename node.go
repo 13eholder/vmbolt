@@ -40,6 +40,7 @@ type node struct {
 	isLeaf     bool
 	unbalanced bool
 	spilled    bool
+	deleted    bool
 	key        []byte
 	parent     *node
 	inodes     []inode
@@ -99,9 +100,16 @@ func (n *node) childAt(index int) *node {
 	return n.bucket.childForWrite(n, index)
 }
 
-// childIndex returns the first index whose key >= target child's key.
+// childIndex returns the index for child in the parent. Dirty children can have
+// a stale separator key until finalize refreshes the parent entry, so prefer
+// pointer identity over key-based lookup.
 func (n *node) childIndex(child *node) int {
-	return sort.Search(len(n.inodes), func(i int) bool { return bytes.Compare(n.inodes[i].key, child.key) != -1 })
+	for i := range n.inodes {
+		if n.inodes[i].child == child {
+			return i
+		}
+	}
+	panic("childIndex: child not found in parent")
 }
 
 // numChildren returns the number of children.
@@ -178,6 +186,20 @@ func (n *node) del(key []byte) {
 
 	// Mark the node as needing rebalancing.
 	n.unbalanced = true
+}
+
+// delChild removes a child entry from a branch node by pointer identity.
+func (n *node) delChild(child *node) {
+	for i := range n.inodes {
+		if n.inodes[i].child != child {
+			continue
+		}
+		copy(n.inodes[i:], n.inodes[i+1:])
+		n.inodes[len(n.inodes)-1] = inode{}
+		n.inodes = n.inodes[:len(n.inodes)-1]
+		n.unbalanced = true
+		return
+	}
 }
 
 // split breaks up a node into multiple smaller nodes, if appropriate.
@@ -372,6 +394,9 @@ func (n *node) finalize() error {
 // rebalance attempts to combine the node with sibling nodes if the node fill
 // size is below a threshold or if there are not enough keys.
 func (n *node) rebalance() {
+	if n.deleted {
+		return
+	}
 	if !n.unbalanced {
 		return
 	}
@@ -389,8 +414,12 @@ func (n *node) rebalance() {
 	// Empty nodes must always be removed, even in append mode. Append mode only
 	// skips low-fill sibling merge; it cannot keep empty children reachable.
 	if n.numChildren() == 0 {
-		n.parent.del(n.key)
-		n.parent.rebalance()
+		parent := n.parent
+		parent.delChild(n)
+		n.deleted = true
+		n.parent = nil
+		n.unbalanced = false
+		parent.rebalance()
 		return
 	}
 
@@ -427,8 +456,12 @@ func (n *node) rebalance() {
 
 	// Copy over inodes from right node to left node and remove right node.
 	leftNode.inodes = append(leftNode.inodes, rightNode.inodes...)
-	n.parent.del(rightNode.key)
-	n.parent.rebalance()
+	parent := n.parent
+	parent.delChild(rightNode)
+	rightNode.deleted = true
+	rightNode.parent = nil
+	rightNode.unbalanced = false
+	parent.rebalance()
 }
 
 func (n *node) collapseRoot() {

@@ -298,22 +298,65 @@ func TestAppendModeCompactRemovesEmptyLeftNodes(t *testing.T) {
 	}
 }
 
-func TestAppendModeLargeValuesDeleteFirstKeyThenEmptyLeaf(t *testing.T) {
+func TestLargeValuesDeleteFirstKeyThenEmptyLeaf(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
+		configure func(*Bucket)
 		leafIndex func(int) int
 	}{
-		{name: "left", leafIndex: func(int) int { return 0 }},
-		{name: "middle", leafIndex: func(n int) int { return n / 2 }},
-		{name: "right", leafIndex: func(n int) int { return n - 1 }},
+		{
+			name: "btree-fill-90-left",
+			configure: func(b *Bucket) {
+				b.SetMode(BucketModeBTree)
+				b.SetFillPercent(0.9)
+			},
+			leafIndex: func(int) int { return 0 },
+		},
+		{
+			name: "btree-fill-90-middle",
+			configure: func(b *Bucket) {
+				b.SetMode(BucketModeBTree)
+				b.SetFillPercent(0.9)
+			},
+			leafIndex: func(n int) int { return n / 2 },
+		},
+		{
+			name: "btree-fill-90-right",
+			configure: func(b *Bucket) {
+				b.SetMode(BucketModeBTree)
+				b.SetFillPercent(0.9)
+			},
+			leafIndex: func(n int) int { return n - 1 },
+		},
+		{
+			name: "append-left",
+			configure: func(b *Bucket) {
+				b.SetAppendOptimized()
+			},
+			leafIndex: func(int) int { return 0 },
+		},
+		{
+			name: "append-middle",
+			configure: func(b *Bucket) {
+				b.SetAppendOptimized()
+			},
+			leafIndex: func(n int) int { return n / 2 },
+		},
+		{
+			name: "append-right",
+			configure: func(b *Bucket) {
+				b.SetAppendOptimized()
+			},
+			leafIndex: func(n int) int { return n - 1 },
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			testAppendModeLargeValuesDeleteFirstKeyThenEmptyLeaf(t, tc.leafIndex)
+			testLargeValuesDeleteFirstKeyThenEmptyLeaf(t, tc.configure, tc.leafIndex)
 		})
 	}
 }
 
-func testAppendModeLargeValuesDeleteFirstKeyThenEmptyLeaf(t *testing.T, leafIndex func(int) int) {
+func testLargeValuesDeleteFirstKeyThenEmptyLeaf(t *testing.T, configure func(*Bucket), leafIndex func(int) int) {
 	t.Helper()
 
 	const (
@@ -334,7 +377,7 @@ func testAppendModeLargeValuesDeleteFirstKeyThenEmptyLeaf(t *testing.T, leafInde
 		if err != nil {
 			return err
 		}
-		b.SetAppendOptimized()
+		configure(b)
 		b.SetLeafNodeSize(leafLimit)
 		for i := 0; i < nKeys; i++ {
 			if err := b.Put(largeValueKey(i), value); err != nil {
