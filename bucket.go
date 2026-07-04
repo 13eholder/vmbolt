@@ -315,12 +315,13 @@ func (b *Bucket) Put(key []byte, value []byte) (err error) {
 	}
 
 	newKey := cloneBytes(key)
+	newValue := cloneBytes(value)
 	b.tx.stats.IncWrite(1)
 	b.tx.stats.IncWriteBytes(int64(len(newKey) + len(value)))
 
 	c := b.Cursor()
 	c.seek(newKey)
-	c.node().put(newKey, newKey, value, nil, 0)
+	c.node().put(newKey, newKey, newValue, nil, 0)
 
 	return nil
 }

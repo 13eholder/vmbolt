@@ -135,7 +135,7 @@ func TestBucket_Put_ValueMustRemainValidForTx(t *testing.T) {
 		}
 
 		value[0] = 'z'
-		if got := b.Get([]byte("foo")); !bytes.Equal(got, []byte("zar")) {
+		if got := b.Get([]byte("foo")); !bytes.Equal(got, []byte("bar")) {
 			t.Fatalf("unexpected uncommitted value: %q", got)
 		}
 		return nil

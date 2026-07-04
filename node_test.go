@@ -298,6 +298,115 @@ func TestAppendModeCompactRemovesEmptyLeftNodes(t *testing.T) {
 	}
 }
 
+func TestAppendModeLargeValuesDeleteFirstKeyThenEmptyLeaf(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		leafIndex func(int) int
+	}{
+		{name: "left", leafIndex: func(int) int { return 0 }},
+		{name: "middle", leafIndex: func(n int) int { return n / 2 }},
+		{name: "right", leafIndex: func(n int) int { return n - 1 }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			testAppendModeLargeValuesDeleteFirstKeyThenEmptyLeaf(t, tc.leafIndex)
+		})
+	}
+}
+
+func testAppendModeLargeValuesDeleteFirstKeyThenEmptyLeaf(t *testing.T, leafIndex func(int) int) {
+	t.Helper()
+
+	const (
+		nKeys     = 80
+		valueSize = 50 * 1024
+		leafLimit = 1024 * 1024
+	)
+
+	db, err := Open(filepath.Join(t.TempDir(), "append-large-empty-leaf.db"), 0600, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	value := make([]byte, valueSize)
+	if err := db.Update(func(tx *Tx) error {
+		b, err := tx.CreateBucket([]byte("key"))
+		if err != nil {
+			return err
+		}
+		b.SetAppendOptimized()
+		b.SetLeafNodeSize(leafLimit)
+		for i := 0; i < nKeys; i++ {
+			if err := b.Put(largeValueKey(i), value); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	var deleteKeys [][]byte
+	if err := db.View(func(tx *Tx) error {
+		leaves := leafKeys(tx.Bucket([]byte("key")))
+		if len(leaves) < 3 {
+			t.Fatalf("got %d leaves, want at least 3", len(leaves))
+		}
+		deleteKeys = leaves[leafIndex(len(leaves))]
+		if len(deleteKeys) < 2 {
+			t.Fatalf("target leaf has %d keys, want at least 2", len(deleteKeys))
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	deleted := make(map[string]struct{}, len(deleteKeys))
+	if err := db.Update(func(tx *Tx) error {
+		b := tx.Bucket([]byte("key"))
+		// Delete the leaf separator first, then delete the rest of the same
+		// leaf. This stresses parent.del(n.key) while n.key is stale relative
+		// to the leaf's current first key.
+		for _, k := range deleteKeys {
+			deleted[string(k)] = struct{}{}
+			if err := b.Delete(k); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := db.View(func(tx *Tx) error {
+		for err := range tx.Check() {
+			t.Fatalf("check: %v", err)
+		}
+		b := tx.Bucket([]byte("key"))
+		for i := 0; i < nKeys; i++ {
+			k := largeValueKey(i)
+			got := b.Get(k)
+			if _, ok := deleted[string(k)]; ok {
+				if got != nil {
+					t.Fatalf("deleted key %q still visible", k)
+				}
+				continue
+			}
+			if len(got) != valueSize {
+				t.Fatalf("key %q value len=%d, want %d", k, len(got), valueSize)
+			}
+		}
+		b.forEachNode(func(n *node, depth int) {
+			if depth > 0 && len(n.inodes) == 0 {
+				t.Fatalf("found empty non-root node at depth %d", depth)
+			}
+		})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // TestAppendModeIncrementalLeavesBounded verifies the intended use case
 // (small appends spread across many txns, like etcd UnsafeSeqPut): every
 // committed leaf stays under the configured node-size limit, and the tree still
@@ -470,3 +579,22 @@ func TestBTreeModeLeavesBounded(t *testing.T) {
 // 		return nil
 // 	}))
 // }
+
+func leafKeys(b *Bucket) [][][]byte {
+	var leaves [][][]byte
+	b.forEachNode(func(n *node, _ int) {
+		if !n.isLeaf {
+			return
+		}
+		keys := make([][]byte, len(n.inodes))
+		for i := range n.inodes {
+			keys[i] = cloneBytes(n.inodes[i].key)
+		}
+		leaves = append(leaves, keys)
+	})
+	return leaves
+}
+
+func largeValueKey(i int) []byte {
+	return []byte(fmt.Sprintf("%08d", i))
+}

@@ -552,7 +552,7 @@ func TestMemoryMode_MVCCIsolation(t *testing.T) {
 	require.NoError(t, err)
 }
 
-func TestMemoryMode_PutRetainsValueReference(t *testing.T) {
+func TestMemoryMode_PutCopiesValue(t *testing.T) {
 	db, err := bolt.Open("memory-put-retains-value-reference.db", 0600, nil)
 	require.NoError(t, err)
 	defer db.Close()
@@ -572,7 +572,7 @@ func TestMemoryMode_PutRetainsValueReference(t *testing.T) {
 	err = db.View(func(tx *bolt.Tx) error {
 		b := tx.Bucket([]byte("test"))
 		require.NotNil(t, b)
-		require.Equal(t, "xxxxx", string(b.Get([]byte("hello"))))
+		require.Equal(t, "world", string(b.Get([]byte("hello"))))
 		return nil
 	})
 	require.NoError(t, err)
