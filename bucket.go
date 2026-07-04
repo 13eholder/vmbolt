@@ -227,6 +227,11 @@ func (b *Bucket) SetAppendOptimized() {
 	b.SetFillPercent(1.0)
 }
 
+func (b *Bucket) AssertAppendOptimized() {
+	// return b.layout.mode == BucketModeAppend && b.layout.fillPercent == 1.0
+	Assert(b.layout.mode == BucketModeAppend && b.layout.fillPercent == 1.0, "bucket is not append-optimized")
+}
+
 func clampFillPercent(fillPercent float64) float64 {
 	if fillPercent < minFillPercent {
 		return minFillPercent
