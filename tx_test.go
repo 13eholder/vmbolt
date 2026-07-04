@@ -781,21 +781,33 @@ func TestTxStats_GetAndIncAtomically(t *testing.T) {
 	stats.IncWrite(100000)
 	assert.Equal(t, int64(100000), stats.GetWrite())
 
+	stats.IncWriteBytes(100001)
+	assert.Equal(t, int64(100001), stats.GetWriteBytes())
+
 	stats.IncWriteTime(100001 * time.Second)
 	assert.Equal(t, 100001*time.Second, stats.GetWriteTime())
 
+	stats.IncDirtyNodeCount(100002)
+	assert.Equal(t, int64(100002), stats.GetDirtyNodeCount())
+
+	stats.IncCommitTime(100003 * time.Second)
+	assert.Equal(t, 100003*time.Second, stats.GetCommitTime())
+
 	assert.Equal(t,
 		bolt.TxStats{
-			CursorCount:   3,
-			NodeCount:     100,
-			NodeDeref:     101,
-			Rebalance:     1000,
-			RebalanceTime: 1001 * time.Second,
-			Split:         10000,
-			Spill:         10001,
-			SpillTime:     10001 * time.Second,
-			Write:         100000,
-			WriteTime:     100001 * time.Second,
+			CursorCount:    3,
+			NodeCount:      100,
+			NodeDeref:      101,
+			Rebalance:      1000,
+			RebalanceTime:  1001 * time.Second,
+			Split:          10000,
+			Spill:          10001,
+			SpillTime:      10001 * time.Second,
+			Write:          100000,
+			WriteBytes:     100001,
+			WriteTime:      100001 * time.Second,
+			DirtyNodeCount: 100002,
+			CommitTime:     100003 * time.Second,
 		},
 		stats,
 	)
@@ -830,33 +842,60 @@ func TestTxStats_AddsClosedTransactionStatsToDBStats(t *testing.T) {
 
 	stats := db.Stats()
 	assert.Equal(t, int64(7), stats.TxStats.GetCursorCount())
+	assert.Equal(t, int64(0), stats.TxStats.GetWrite())
+}
+
+func TestTxStats_TracksWritesAndCommitWork(t *testing.T) {
+	db := mustCreateDB(t)
+
+	if err := db.Update(func(tx *bolt.Tx) error {
+		b, err := tx.CreateBucket([]byte("stats"))
+		if err != nil {
+			return err
+		}
+		return b.Put([]byte("hello"), []byte("world"))
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	stats := db.Stats()
+	assert.Equal(t, int64(1), stats.TxStats.GetWrite())
+	assert.Equal(t, int64(len("hello")+len("world")), stats.TxStats.GetWriteBytes())
+	assert.Greater(t, stats.TxStats.GetDirtyNodeCount(), int64(0))
+	assert.Greater(t, stats.TxStats.GetCommitTime(), time.Duration(0))
 }
 
 func TestTxStats_Sub(t *testing.T) {
 	statsA := bolt.TxStats{
-		CursorCount:   3,
-		NodeCount:     100,
-		NodeDeref:     101,
-		Rebalance:     1000,
-		RebalanceTime: 1001 * time.Second,
-		Split:         10000,
-		Spill:         10001,
-		SpillTime:     10001 * time.Second,
-		Write:         100000,
-		WriteTime:     100001 * time.Second,
+		CursorCount:    3,
+		NodeCount:      100,
+		NodeDeref:      101,
+		Rebalance:      1000,
+		RebalanceTime:  1001 * time.Second,
+		Split:          10000,
+		Spill:          10001,
+		SpillTime:      10001 * time.Second,
+		Write:          100000,
+		WriteBytes:     100001,
+		WriteTime:      100001 * time.Second,
+		DirtyNodeCount: 100002,
+		CommitTime:     100003 * time.Second,
 	}
 
 	statsB := bolt.TxStats{
-		CursorCount:   4,
-		NodeCount:     101,
-		NodeDeref:     102,
-		Rebalance:     1001,
-		RebalanceTime: 1002 * time.Second,
-		Split:         11001,
-		Spill:         11002,
-		SpillTime:     11002 * time.Second,
-		Write:         110001,
-		WriteTime:     110010 * time.Second,
+		CursorCount:    4,
+		NodeCount:      101,
+		NodeDeref:      102,
+		Rebalance:      1001,
+		RebalanceTime:  1002 * time.Second,
+		Split:          11001,
+		Spill:          11002,
+		SpillTime:      11002 * time.Second,
+		Write:          110001,
+		WriteBytes:     110003,
+		WriteTime:      110010 * time.Second,
+		DirtyNodeCount: 110005,
+		CommitTime:     110012 * time.Second,
 	}
 
 	diff := statsB.Sub(&statsA)
@@ -869,5 +908,8 @@ func TestTxStats_Sub(t *testing.T) {
 	assert.Equal(t, int64(1001), diff.GetSpill())
 	assert.Equal(t, 1001*time.Second, diff.GetSpillTime())
 	assert.Equal(t, int64(10001), diff.GetWrite())
+	assert.Equal(t, int64(10002), diff.GetWriteBytes())
 	assert.Equal(t, 10009*time.Second, diff.GetWriteTime())
+	assert.Equal(t, int64(10003), diff.GetDirtyNodeCount())
+	assert.Equal(t, 10009*time.Second, diff.GetCommitTime())
 }

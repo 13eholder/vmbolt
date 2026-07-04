@@ -141,6 +141,7 @@ func (c *Cursor) Delete() error {
 	}
 
 	key, _, _ := c.keyValue()
+	c.bucket.tx.stats.IncWrite(1)
 	c.node().del(key)
 	return nil
 }

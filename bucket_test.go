@@ -121,6 +121,29 @@ func TestBucket_Put(t *testing.T) {
 	}
 }
 
+func TestBucket_Put_ValueMustRemainValidForTx(t *testing.T) {
+	db := mustCreateDB(t)
+
+	value := []byte("bar")
+	if err := db.Update(func(tx *bolt.Tx) error {
+		b, err := tx.CreateBucket([]byte("widgets"))
+		if err != nil {
+			return err
+		}
+		if err := b.Put([]byte("foo"), value); err != nil {
+			return err
+		}
+
+		value[0] = 'z'
+		if got := b.Get([]byte("foo")); !bytes.Equal(got, []byte("zar")) {
+			t.Fatalf("unexpected uncommitted value: %q", got)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // Ensure that a bucket can rewrite a key in the same transaction.
 func TestBucket_Put_Repeat(t *testing.T) {
 	db := mustCreateDB(t)

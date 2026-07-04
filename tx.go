@@ -298,6 +298,11 @@ func (tx *Tx) Commit() (err error) {
 		return berrors.ErrTxNotWritable
 	}
 
+	commitStart := time.Now()
+	for _, b := range tx.bctx {
+		tx.stats.IncDirtyNodeCount(int64(len(b.dirty)))
+	}
+
 	startTime := time.Now()
 	for _, b := range tx.bctx {
 		b.rebalance()
@@ -334,6 +339,7 @@ func (tx *Tx) Commit() (err error) {
 		buckets: newBuckets,
 	})
 
+	tx.stats.IncCommitTime(time.Since(commitStart))
 	tx.close()
 
 	for _, fn := range tx.commitHandlers {
@@ -411,16 +417,19 @@ func (tx *Tx) CopyFile(path string, mode os.FileMode) error {
 
 // TxStats represents statistics about the actions performed by the transaction.
 type TxStats struct {
-	CursorCount   int64
-	NodeCount     int64
-	NodeDeref     int64
-	Rebalance     int64
-	RebalanceTime time.Duration
-	Split         int64
-	Spill         int64
-	SpillTime     time.Duration
-	Write         int64
-	WriteTime     time.Duration
+	CursorCount    int64
+	NodeCount      int64
+	NodeDeref      int64
+	Rebalance      int64
+	RebalanceTime  time.Duration
+	Split          int64
+	Spill          int64
+	SpillTime      time.Duration
+	Write          int64 // number of mutating operations applied to B+tree nodes
+	WriteBytes     int64 // logical key/value bytes passed through Put
+	WriteTime      time.Duration
+	DirtyNodeCount int64 // dirty nodes observed at commit
+	CommitTime     time.Duration
 }
 
 func (s *TxStats) add(other *TxStats) {
@@ -433,7 +442,10 @@ func (s *TxStats) add(other *TxStats) {
 	s.IncSpill(other.GetSpill())
 	s.IncSpillTime(other.GetSpillTime())
 	s.IncWrite(other.GetWrite())
+	s.IncWriteBytes(other.GetWriteBytes())
 	s.IncWriteTime(other.GetWriteTime())
+	s.IncDirtyNodeCount(other.GetDirtyNodeCount())
+	s.IncCommitTime(other.GetCommitTime())
 }
 
 // Sub calculates and returns the difference between two sets of transaction stats.
@@ -448,7 +460,10 @@ func (s *TxStats) Sub(other *TxStats) TxStats {
 	diff.Spill = s.GetSpill() - other.GetSpill()
 	diff.SpillTime = s.GetSpillTime() - other.GetSpillTime()
 	diff.Write = s.GetWrite() - other.GetWrite()
+	diff.WriteBytes = s.GetWriteBytes() - other.GetWriteBytes()
 	diff.WriteTime = s.GetWriteTime() - other.GetWriteTime()
+	diff.DirtyNodeCount = s.GetDirtyNodeCount() - other.GetDirtyNodeCount()
+	diff.CommitTime = s.GetCommitTime() - other.GetCommitTime()
 	return diff
 }
 
@@ -524,12 +539,36 @@ func (s *TxStats) IncWrite(delta int64) int64 {
 	return atomic.AddInt64(&s.Write, delta)
 }
 
+func (s *TxStats) GetWriteBytes() int64 {
+	return atomic.LoadInt64(&s.WriteBytes)
+}
+
+func (s *TxStats) IncWriteBytes(delta int64) int64 {
+	return atomic.AddInt64(&s.WriteBytes, delta)
+}
+
 func (s *TxStats) GetWriteTime() time.Duration {
 	return atomicLoadDuration(&s.WriteTime)
 }
 
 func (s *TxStats) IncWriteTime(delta time.Duration) time.Duration {
 	return atomicAddDuration(&s.WriteTime, delta)
+}
+
+func (s *TxStats) GetDirtyNodeCount() int64 {
+	return atomic.LoadInt64(&s.DirtyNodeCount)
+}
+
+func (s *TxStats) IncDirtyNodeCount(delta int64) int64 {
+	return atomic.AddInt64(&s.DirtyNodeCount, delta)
+}
+
+func (s *TxStats) GetCommitTime() time.Duration {
+	return atomicLoadDuration(&s.CommitTime)
+}
+
+func (s *TxStats) IncCommitTime(delta time.Duration) time.Duration {
+	return atomicAddDuration(&s.CommitTime, delta)
 }
 
 func atomicAddDuration(ptr *time.Duration, du time.Duration) time.Duration {

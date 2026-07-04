@@ -20,7 +20,7 @@ const (
 )
 
 // DefaultFillPercent is the percentage that split nodes are filled.
-const DefaultFillPercent = 0.5
+const DefaultFillPercent = 0.9
 
 // Bucket is a tx-local handle to one top-level B+tree. A Bucket is never shared
 // across transactions.
@@ -161,11 +161,12 @@ func (b *Bucket) Put(key []byte, value []byte) (err error) {
 	}
 
 	newKey := cloneBytes(key)
-	newValue := cloneBytes(value)
+	b.tx.stats.IncWrite(1)
+	b.tx.stats.IncWriteBytes(int64(len(newKey) + len(value)))
 
 	c := b.Cursor()
 	c.seek(newKey)
-	c.node().put(newKey, newKey, newValue, nil, 0)
+	c.node().put(newKey, newKey, value, nil, 0)
 
 	return nil
 }
@@ -184,6 +185,7 @@ func (b *Bucket) Delete(key []byte) (err error) {
 		return nil
 	}
 
+	b.tx.stats.IncWrite(1)
 	c.node().del(key)
 	return nil
 }
