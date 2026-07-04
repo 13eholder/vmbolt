@@ -154,15 +154,15 @@ func TestBucket_LayoutSetters(t *testing.T) {
 		}
 
 		b.SetFillPercent(0)
-		assert.Equal(t, 0.1, b.FillPercent)
+		assert.Equal(t, 0.1, b.FillPercent())
 		b.SetFillPercent(1.5)
-		assert.Equal(t, 1.0, b.FillPercent)
+		assert.Equal(t, 1.0, b.FillPercent())
 
 		b.SetMode(bolt.BucketModeAppend)
 		b.SetLeafNodeSize(2 << 20)
 		b.SetBranchNodeSize(256 << 10)
 		b.SetAppendOptimized()
-		assert.Equal(t, 1.0, b.FillPercent)
+		assert.Equal(t, 1.0, b.FillPercent())
 
 		return nil
 	}); err != nil {
@@ -746,7 +746,7 @@ func TestBucket_Stats_RandomFill(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			b.FillPercent = 0.9
+			b.SetFillPercent(0.9)
 			for _, j := range rand.Perm(100) {
 				index := (j * 10000) + i
 				if err := b.Put([]byte(fmt.Sprintf("%d000000000000000", index)), []byte("0000000000")); err != nil {

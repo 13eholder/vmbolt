@@ -184,8 +184,8 @@ func TestBucketLayoutPersistsAcrossTransactions(t *testing.T) {
 		if b.layout.mode != BucketModeAppend {
 			t.Fatalf("mode = %d, want append", b.layout.mode)
 		}
-		if b.FillPercent != 1.0 {
-			t.Fatalf("fill percent = %f, want 1.0", b.FillPercent)
+		if b.FillPercent() != 1.0 {
+			t.Fatalf("fill percent = %f, want 1.0", b.FillPercent())
 		}
 		if b.layout.fillPercent != 1.0 {
 			t.Fatalf("layout fill percent = %f, want 1.0", b.layout.fillPercent)

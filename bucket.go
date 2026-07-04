@@ -20,7 +20,7 @@ const (
 )
 
 // DefaultFillPercent is the percentage that split nodes are filled.
-const DefaultFillPercent = 0.9
+const DefaultFillPercent = 0.5
 
 // BucketMode controls the split/rebalance policy used by a bucket.
 type BucketMode uint8
@@ -60,11 +60,6 @@ type Bucket struct {
 	rootNode *node          // materialized mutable root (nil until first write)
 	dirty    map[*node]bool // set of nodes copied/created in this tx (write tx only)
 
-	// FillPercent sets the threshold for filling nodes when they split. It is
-	// mirrored into bucket-level metadata before split/publish so direct bbolt-
-	// style assignment remains supported.
-	FillPercent float64
-
 	layout      bucketLayout
 	layoutDirty bool
 }
@@ -80,10 +75,9 @@ func newBucket(tx *Tx, name string) *Bucket {
 		}
 	}
 	b := &Bucket{
-		tx:          tx,
-		name:        name,
-		FillPercent: layout.fillPercent,
-		layout:      layout,
+		tx:     tx,
+		name:   name,
+		layout: layout,
 	}
 	if tx.writable {
 		b.dirty = make(map[*node]bool)
@@ -172,18 +166,14 @@ func (b *Bucket) Writable() bool {
 // SetFillPercent sets the target fill percentage used when splitting BTree
 // nodes. Values outside the supported range are clamped.
 func (b *Bucket) SetFillPercent(fillPercent float64) {
-	b.setFillPercent(fillPercent)
+	b.layout.fillPercent = clampFillPercent(fillPercent)
 	b.layoutDirty = true
 }
 
-func (b *Bucket) setFillPercent(fillPercent float64) {
-	b.layout.fillPercent = clampFillPercent(fillPercent)
-	b.FillPercent = b.layout.fillPercent
-}
-
-func (b *Bucket) syncFillPercent() {
-	b.layout.fillPercent = clampFillPercent(b.FillPercent)
-	b.FillPercent = b.layout.fillPercent
+// FillPercent returns the target fill percentage used when splitting BTree
+// nodes.
+func (b *Bucket) FillPercent() float64 {
+	return b.layout.fillPercent
 }
 
 // SetMode sets the bucket's split/rebalance policy. On writable transactions
@@ -248,29 +238,29 @@ func clampFillPercent(fillPercent float64) float64 {
 }
 
 func normalizeBucketLayout(layout bucketLayout) bucketLayout {
-	switch layout.mode {
-	case BucketModeBTree, BucketModeAppend:
-	default:
-		layout.mode = BucketModeBTree
-	}
-	if layout.fillPercent == 0 {
-		layout.fillPercent = DefaultFillPercent
-	} else {
-		layout.fillPercent = clampFillPercent(layout.fillPercent)
-	}
-	if layout.leafMaxNodeSize <= 0 {
-		layout.leafMaxNodeSize = defaultLeafMaxNodeSizeBytes
-	} else {
-		layout.leafMaxNodeSize = normalizeNodeSize(layout.leafMaxNodeSize)
-	}
-	if layout.branchMaxNodeSize <= 0 {
-		layout.branchMaxNodeSize = defaultBranchMaxNodeSizeBytes
-	} else {
-		layout.branchMaxNodeSize = normalizeNodeSize(layout.branchMaxNodeSize)
-	}
-	if layout.appendRightMinKey < 1 {
-		layout.appendRightMinKey = 1
-	}
+	// switch layout.mode {
+	// case BucketModeBTree, BucketModeAppend:
+	// default:
+	// 	layout.mode = BucketModeBTree
+	// }
+	// if layout.fillPercent == 0 {
+	// 	layout.fillPercent = DefaultFillPercent
+	// } else {
+	// 	layout.fillPercent = clampFillPercent(layout.fillPercent)
+	// }
+	// if layout.leafMaxNodeSize <= 0 {
+	// 	layout.leafMaxNodeSize = defaultLeafMaxNodeSizeBytes
+	// } else {
+	// 	layout.leafMaxNodeSize = normalizeNodeSize(layout.leafMaxNodeSize)
+	// }
+	// if layout.branchMaxNodeSize <= 0 {
+	// 	layout.branchMaxNodeSize = defaultBranchMaxNodeSizeBytes
+	// } else {
+	// 	layout.branchMaxNodeSize = normalizeNodeSize(layout.branchMaxNodeSize)
+	// }
+	// if layout.appendRightMinKey < 1 {
+	// 	layout.appendRightMinKey = 1
+	// }
 	return layout
 }
 
@@ -421,7 +411,6 @@ func (b *Bucket) spill() error {
 	if b.rootNode == nil {
 		return nil
 	}
-	b.syncFillPercent()
 	if err := b.rootNode.finalize(); err != nil {
 		return err
 	}
@@ -452,7 +441,6 @@ func (b *Bucket) publishRoot() *bucketState {
 	} else {
 		b.detachPublishedNodes()
 	}
-	b.syncFillPercent()
 	return &bucketState{
 		root:   root,
 		layout: normalizeBucketLayout(b.layout),

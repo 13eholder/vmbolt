@@ -155,7 +155,7 @@ func (db *DB) Restore(r io.Reader) error {
 			if err != nil {
 				return fmt.Errorf("vmbolt: restore bucket %q: %w", name, err)
 			}
-			b.FillPercent = 0.9 // keys arrive pre-sorted from the snapshot
+			b.SetFillPercent(0.9) // keys arrive pre-sorted from the snapshot
 
 			for {
 				if _, err := io.ReadFull(r, buf4[:]); err != nil {
