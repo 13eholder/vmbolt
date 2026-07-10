@@ -4,7 +4,9 @@
 
 **Goal:** Make committed `Tx.Size()` lookup constant-time and compact sparse append-mode trees after deletion while preserving exact size, snapshot isolation, and append split behavior.
 
-**Architecture:** Published nodes cache exact subtree sizes; bucket and database states cache their totals, while modified writable transactions retain the current recursive exact-size path. Append mode remains a split policy, while deletion-triggered rebalance uses node-specific underfill thresholds and the existing merge path.
+**Architecture:** Published nodes cache exact subtree sizes; bucket and database states cache their totals, while modified writable transactions retain the current recursive exact-size path. Split policy is unified as ordinary BTree splitting (append configuration selects fill=1.0 only), while deletion-triggered rebalance uses node-specific underfill thresholds and bounded merges.
+
+> Revision after benchmark: dedicated append splitting produced no stable tree-shape or throughput benefit versus `FillPercent=1.0`; the implementation therefore removes the dedicated split path while retaining configuration markers as no-op compatibility helpers.
 
 **Tech Stack:** Go 1.23, colocated white-box and black-box tests, Go benchmarks, race detector, `gofmt`, git, fresh context-free review subagents.
 

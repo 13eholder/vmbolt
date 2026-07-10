@@ -9,7 +9,6 @@ import (
 const (
 	defaultLeafMaxNodeSizeBytes   = 1024 * 1024
 	defaultBranchMaxNodeSizeBytes = 16 * 1024
-	defaultMinNodeMergeBytes      = defaultLeafMaxNodeSizeBytes / 4
 	nodeHeaderOverheadBytes       = 32
 	nodeInodeOverheadBytes        = 24
 	minKeysPerNode                = 2
@@ -44,7 +43,6 @@ type node struct {
 	key         []byte
 	parent      *node
 	inodes      []inode
-	appendHint  bool
 	subtreeSize int64
 }
 
@@ -151,7 +149,6 @@ func (n *node) put(oldKey, newKey, value []byte, child *node, flags uint32) {
 	}
 
 	// Find insertion index.
-	oldLen := len(n.inodes)
 	index := sort.Search(len(n.inodes), func(i int) bool { return bytes.Compare(n.inodes[i].key, oldKey) != -1 })
 
 	// Add capacity and shift nodes if we don't have an exact match and need to insert.
@@ -160,8 +157,6 @@ func (n *node) put(oldKey, newKey, value []byte, child *node, flags uint32) {
 		n.inodes = append(n.inodes, inode{})
 		copy(n.inodes[index+1:], n.inodes[index:])
 	}
-	n.appendHint = !exact && index == oldLen
-
 	inode := &n.inodes[index]
 	inode.flags = flags
 	inode.key = newKey
@@ -272,10 +267,6 @@ func (n *node) splitTwo(sz int) (*node, *node) {
 // It returns the index as well as the size of the first node.
 // This is only be called from split().
 func (n *node) splitIndex(maxNodeSize int) int {
-	if n.bucket.layout.mode == BucketModeAppend && n.appendHint {
-		return n.appendSplitIndex(maxNodeSize)
-	}
-
 	threshold := int(float64(maxNodeSize) * n.bucket.layout.fillPercent)
 	index := 0
 	sz := nodeHeaderOverheadBytes
@@ -297,34 +288,6 @@ func (n *node) splitIndex(maxNodeSize int) int {
 		sz += elsize
 	}
 
-	return index
-}
-
-func (n *node) appendSplitIndex(maxNodeSize int) int {
-	rightMin := max(n.bucket.layout.appendRightMinKey, 1)
-
-	minKeys := n.minKeys()
-	rightCount := max(rightMin, minKeys)
-	rightCount = min(rightCount, len(n.inodes)-minKeys)
-
-	limit := len(n.inodes) - rightCount
-	threshold := int(float64(maxNodeSize) * n.bucket.layout.fillPercent)
-	index := minKeys
-	sz := nodeHeaderOverheadBytes
-	for i := 0; i < limit; i++ {
-		elsize := inodeSize(n.inodes[i])
-		if i >= minKeys && sz+elsize > threshold {
-			break
-		}
-		sz += elsize
-		index = i + 1
-	}
-	if index < minKeys {
-		return minKeys
-	}
-	if index > limit {
-		return limit
-	}
 	return index
 }
 
@@ -412,8 +375,7 @@ func (n *node) rebalance() {
 		return
 	}
 
-	// Empty nodes must always be removed, even in append mode. Append mode only
-	// skips low-fill sibling merge; it cannot keep empty children reachable.
+	// Empty nodes must always be removed.
 	if n.numChildren() == 0 {
 		parent := n.parent
 		parent.delChild(n)
@@ -424,17 +386,17 @@ func (n *node) rebalance() {
 		return
 	}
 
-	if n.bucket.layout.mode == BucketModeAppend {
-		return
-	}
-
-	// Ignore if node is above threshold (25% when FillPercent is set to DefaultFillPercent) and has enough keys.
-	var threshold = defaultMinNodeMergeBytes
+	// Ignore nodes above one quarter of their configured size when they still
+	// contain enough keys. Split policy does not change delete compaction.
+	threshold := n.maxNodeSize() / 4
 	if n.size() > threshold && len(n.inodes) > n.minKeys() {
 		return
 	}
 
-	Assert(n.parent.numChildren() > 1, "parent must have at least 2 children")
+	if n.parent.numChildren() <= 1 {
+		n.parent.rebalance()
+		return
+	}
 
 	// Merge with right sibling if idx == 0, otherwise left sibling.
 	var leftNode, rightNode *node
@@ -445,6 +407,14 @@ func (n *node) rebalance() {
 	} else {
 		leftNode = n.prevSibling()
 		rightNode = n
+	}
+	if leftNode == nil || rightNode == nil {
+		return
+	}
+	// Do not create an oversized node by merging a sparse node with a large
+	// sibling. The next deletion can retry once the sibling is also sparse.
+	if leftNode.size()+rightNode.size()-nodeHeaderOverheadBytes > n.maxNodeSize() {
+		return
 	}
 
 	// If both nodes are too small then merge them.

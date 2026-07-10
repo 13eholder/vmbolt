@@ -72,6 +72,101 @@ func TestNode_delete(t *testing.T) {
 	}
 }
 
+func TestFillPercentOneUsesUnifiedSplitPolicy(t *testing.T) {
+	const entries = 6
+	base := bucketLayout{fillPercent: 1.0, leafMaxNodeSize: 1024, branchMaxNodeSize: 1024}
+	btreeBucket := &Bucket{layout: base}
+	appendBucket := &Bucket{layout: base, tx: &Tx{}}
+	appendBucket.layout.mode = BucketModeAppend
+
+	newNode := func(bucket *Bucket) *node {
+		n := &node{bucket: bucket, isLeaf: true}
+		for i := 0; i < entries; i++ {
+			n.inodes = append(n.inodes, inode{key: []byte(fmt.Sprintf("%d", i)), value: []byte("v")})
+		}
+		return n
+	}
+
+	// Leave the protected right-side entries out of the threshold calculation.
+	maxSize := nodeHeaderOverheadBytes + (entries-1)*inodeSize(inode{key: []byte("0"), value: []byte("v")}) + 1
+	gotBTree := newNode(btreeBucket).splitIndex(maxSize)
+	gotAppend := newNode(appendBucket).splitIndex(maxSize)
+	if gotBTree != gotAppend {
+		t.Fatalf("fill=1 split indexes differ: btree=%d append=%d", gotBTree, gotAppend)
+	}
+}
+
+func TestRebalanceDoesNotMergeOversizedSibling(t *testing.T) {
+	bucket := &Bucket{tx: &Tx{}, layout: defaultBucketLayout(), dirty: make(map[*node]bool)}
+	bucket.layout.leafMaxNodeSize = 512
+	left := &node{bucket: bucket, isLeaf: true, unbalanced: true}
+	right := &node{bucket: bucket, isLeaf: true}
+	for i := 0; i < 2; i++ {
+		left.inodes = append(left.inodes, inode{key: []byte(fmt.Sprintf("l%d", i)), value: []byte("v")})
+	}
+	for i := 0; i < 20; i++ {
+		right.inodes = append(right.inodes, inode{key: []byte(fmt.Sprintf("r%02d", i)), value: []byte("value")})
+	}
+	parent := &node{bucket: bucket, inodes: []inode{
+		{key: left.inodes[0].key, child: left},
+		{key: right.inodes[0].key, child: right},
+	}}
+	left.parent, right.parent = parent, parent
+	bucket.dirty[left] = true
+	bucket.dirty[parent] = true
+
+	left.rebalance()
+	if got := len(parent.inodes); got != 2 {
+		t.Fatalf("parent children after oversized merge attempt = %d, want 2", got)
+	}
+}
+
+func TestUnifiedAppendMarkerPreservesSnapshotIsolation(t *testing.T) {
+	db, err := Open("", 0600, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if err := db.Update(func(tx *Tx) error {
+		b, err := tx.CreateBucket([]byte("key"))
+		if err != nil {
+			return err
+		}
+		b.SetAppendOptimized()
+		b.SetLeafNodeSize(256)
+		b.SetBranchNodeSize(256)
+		for i := 0; i < 200; i++ {
+			if err := b.Put(testKey(i), []byte("value")); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	readTx, err := db.Begin(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer readTx.Rollback()
+	if err := db.Update(func(tx *Tx) error {
+		b := tx.Bucket([]byte("key"))
+		for i := 0; i < 150; i++ {
+			if err := b.Delete(testKey(i)); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 200; i++ {
+		if got := readTx.Bucket([]byte("key")).Get(testKey(i)); got == nil {
+			t.Fatalf("pinned read lost key %d after compaction", i)
+		}
+	}
+}
+
 func TestDefaultBucketLayoutNodeSizes(t *testing.T) {
 	db, err := Open(filepath.Join(t.TempDir(), "default-layout.db"), 0600, nil)
 	if err != nil {
@@ -296,6 +391,137 @@ func TestAppendModeCompactRemovesEmptyLeftNodes(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func TestAppendModeCompactionMergesSparseLeaves(t *testing.T) {
+	const (
+		total     = 2_000
+		liveEvery = 50
+		nodeLimit = 512
+	)
+
+	db, err := Open("", 0600, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	value := make([]byte, 32)
+	if err := db.Update(func(tx *Tx) error {
+		bucket, err := tx.CreateBucket([]byte("key"))
+		if err != nil {
+			return err
+		}
+		bucket.SetAppendOptimized()
+		bucket.SetLeafNodeSize(nodeLimit)
+		bucket.SetBranchNodeSize(nodeLimit)
+		for i := 0; i < total; i++ {
+			if err := bucket.Put(testKey(i), value); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	before := appendModeLeafCount(t, db)
+	if err := db.Update(func(tx *Tx) error {
+		bucket := tx.Bucket([]byte("key"))
+		for i := 0; i < total; i++ {
+			if i%liveEvery == 0 {
+				continue
+			}
+			if err := bucket.Delete(testKey(i)); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	after := appendModeLeafCount(t, db)
+	if after >= before {
+		t.Fatalf("leaf count after compaction = %d, want less than initial %d", after, before)
+	}
+	if after >= total/liveEvery {
+		t.Fatalf("leaf count after compaction = %d, want fewer than retained keys %d", after, total/liveEvery)
+	}
+	if err := db.View(func(tx *Tx) error {
+		bucket := tx.Bucket([]byte("key"))
+		bucket.forEachNode(func(node *node, _ int) {
+			if size := node.size(); size > nodeLimit {
+				t.Fatalf("reachable node size = %d, want <= %d", size, nodeLimit)
+			}
+		})
+		for i := 0; i < total; i++ {
+			got := bucket.Get(testKey(i))
+			if i%liveEvery == 0 {
+				if len(got) != len(value) {
+					t.Fatalf("retained key %d value size = %d, want %d", i, len(got), len(value))
+				}
+			} else if got != nil {
+				t.Fatalf("deleted key %d remains visible", i)
+			}
+		}
+		for err := range tx.Check() {
+			t.Fatalf("check: %v", err)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestBranchRebalanceUsesBranchNodeThreshold(t *testing.T) {
+	tx := &Tx{}
+	bucket := &Bucket{
+		tx:     tx,
+		layout: defaultBucketLayout(),
+		dirty:  make(map[*node]bool),
+	}
+	bucket.layout.branchMaxNodeSize = 512
+
+	left := &node{bucket: bucket, unbalanced: true}
+	right := &node{bucket: bucket}
+	for i := 0; i < 4; i++ {
+		left.inodes = append(left.inodes, inode{key: []byte(fmt.Sprintf("left-%08d", i)), child: &node{isLeaf: true}})
+		right.inodes = append(right.inodes, inode{key: []byte(fmt.Sprintf("right-%08d", i)), child: &node{isLeaf: true}})
+	}
+	parent := &node{
+		bucket: bucket,
+		inodes: []inode{
+			{key: left.inodes[0].key, child: left},
+			{key: right.inodes[0].key, child: right},
+		},
+	}
+	left.parent = parent
+	right.parent = parent
+
+	if left.size() <= bucket.layout.branchMaxNodeSize/4 {
+		t.Fatalf("test branch size = %d, want above threshold %d", left.size(), bucket.layout.branchMaxNodeSize/4)
+	}
+	left.rebalance()
+	if got := len(parent.inodes); got != 2 {
+		t.Fatalf("parent child count after sufficiently filled branch rebalance = %d, want 2", got)
+	}
+}
+
+func appendModeLeafCount(t *testing.T, db *DB) int {
+	t.Helper()
+	leaves := 0
+	if err := db.View(func(tx *Tx) error {
+		tx.Bucket([]byte("key")).forEachNode(func(node *node, _ int) {
+			if node.isLeaf {
+				leaves++
+			}
+		})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return leaves
 }
 
 func TestLargeValuesDeleteFirstKeyThenEmptyLeaf(t *testing.T) {

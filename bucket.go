@@ -22,14 +22,12 @@ const (
 // DefaultFillPercent is the percentage that split nodes are filled.
 const DefaultFillPercent = 0.5
 
-// BucketMode controls the split/rebalance policy used by a bucket.
+// BucketMode is retained as a configuration marker; split policy is unified
+// and all modes use the regular B+tree splitter.
 type BucketMode uint8
 
 const (
-	// BucketModeBTree uses the general-purpose B+tree split/rebalance policy.
 	BucketModeBTree BucketMode = iota
-	// BucketModeAppend optimizes for monotonically increasing keys. Splits keep
-	// the left node full and leave a small right node for future appends.
 	BucketModeAppend
 )
 
@@ -43,11 +41,9 @@ type bucketLayout struct {
 
 func defaultBucketLayout() bucketLayout {
 	return bucketLayout{
-		mode:              BucketModeBTree,
 		fillPercent:       DefaultFillPercent,
 		leafMaxNodeSize:   defaultLeafMaxNodeSizeBytes,
 		branchMaxNodeSize: defaultBranchMaxNodeSizeBytes,
-		appendRightMinKey: 1,
 	}
 }
 
@@ -178,15 +174,12 @@ func (b *Bucket) FillPercent() float64 {
 	return b.layout.fillPercent
 }
 
-// SetMode sets the bucket's split/rebalance policy. On writable transactions
-// the setting is committed as bucket metadata and reused by later transactions.
+// SetMode is retained for source compatibility; split policy is unified.
 func (b *Bucket) SetMode(mode BucketMode) {
-	switch mode {
-	case BucketModeBTree, BucketModeAppend:
-		b.layout.mode = mode
-	default:
-		b.layout.mode = BucketModeBTree
+	if mode != BucketModeAppend {
+		mode = BucketModeBTree
 	}
+	b.layout.mode = mode
 	b.layoutDirty = true
 }
 
@@ -210,10 +203,8 @@ func (b *Bucket) SetBranchNodeSize(maxBytes int) {
 	}
 }
 
-// SetAppendRightMinKeys sets the minimum number of entries kept in the right
-// node after an append split. Values below one are clamped to one. On writable
-// transactions the setting is committed as bucket metadata and reused by later
-// transactions.
+// SetAppendRightMinKeys is retained for source compatibility; it no longer
+// changes the unified B+tree split policy.
 func (b *Bucket) SetAppendRightMinKeys(minKeys int) {
 	if minKeys < 1 {
 		minKeys = 1
@@ -222,16 +213,14 @@ func (b *Bucket) SetAppendRightMinKeys(minKeys int) {
 	b.layoutDirty = true
 }
 
-// SetAppendOptimized enables append-oriented splitting for monotonically
-// increasing keys.
+// SetAppendOptimized selects fill=1.0; append has no separate split path.
 func (b *Bucket) SetAppendOptimized() {
 	b.SetMode(BucketModeAppend)
 	b.SetFillPercent(1.0)
 }
 
 func (b *Bucket) AssertAppendOptimized() {
-	// return b.layout.mode == BucketModeAppend && b.layout.fillPercent == 1.0
-	Assert(b.layout.mode == BucketModeAppend && b.layout.fillPercent == 1.0, "bucket is not append-optimized")
+	Assert(b.layout.fillPercent == 1.0, "bucket is not append-optimized")
 }
 
 func clampFillPercent(fillPercent float64) float64 {

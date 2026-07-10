@@ -583,3 +583,43 @@ git diff --check
 - Minor：benchmark 计时边界包含固定清理成本；已加入 `StopTimer()` 并关闭。
 - 审查确认未发现缓存漏算、重复计算、发布后可变性或 snapshot/COW 隔离问题。
 - 最终 verdict：可以提交。
+
+## 性能优化 2（修订版）— 统一 BTree split 与 append 删除压缩 ✅
+
+日期：2026-07-10
+
+### 基准驱动的设计调整
+
+先对 `AppendMode` 与 `BTree + FillPercent=1.0` 做相同 workload 对照。50K、384B value 顺序写的单次初测为 BTree 90.5ms、Append 161.9ms，但多轮复测显示主要是单次 benchmark 噪声；3 轮、每轮 2 次的中位数收敛到 BTree 151.9ms、Append 152.3ms。两者最终均为 325 leaves、99.58% leaf 利用率。
+
+50KB value、5,000 keys 的 K8s 形态对照也显示最终均为 250 leaves、97.74% 利用率；专用 append split 没有稳定的树形收益。因此方案调整为：
+
+- 保留现有配置符号作为标记/便捷入口，但不再保留专用 append split 算法；所有 split 统一使用普通 BTree `splitIndex`。
+- `SetAppendOptimized()` 的实际含义收敛为设置 `FillPercent=1.0`。
+- `SetAppendRightMinKeys()` 不再影响 split。
+- 删除压缩仍保留，并且使用当前节点类型的 `maxNodeSize()/4` 阈值。
+
+### 删除压缩结果
+
+旧 append 删除逻辑（不合并非空 sparse sibling）在 50K keys、每 97 个保留一个的 compaction 中留下约 325 个 sparse leaves，scan 约 14.8µs。启用通用删除压缩后约 8 leaves，scan 约 11.0µs；删除 commit 成本约从 34ms 增至 90ms，换取约 40 倍更少的叶节点。
+
+在最终加入“合并后不得超过 node size”保护后，3 次单次 benchmark 的压缩结果仍保持 6–9 leaves、约 9.4–11.9µs scan；BTree 与 append 标记的树形和扫描成本收敛。
+
+### 实现与测试
+
+- `node.go` 删除 `appendHint`/`appendSplitIndex` 专用路径。
+- `bucket.go` 保留配置入口，但统一 split；append right-min 参数不再参与节点布局。
+- `node.rebalance` 使用节点类型阈值，检查组合节点大小，并处理 parent 单 child 的向上折叠。
+- `node_test.go` 新增统一 split、oversized sibling、快照隔离回归。
+- `append_policy_bench_test.go` 保存 BTree/append 标记的顺序写、compaction、scan 和 50KB workload 对照逻辑。
+
+### 验证与审查
+
+```sh
+go test ./...
+go test -race ./...
+make fmt
+git diff --check
+```
+
+均通过。独立审查结论保存于 `.docs/review-unified-append.md`：初次发现的 oversized merge、COW 隔离和语义澄清均已处理，最终无 Critical/Important/Minor finding，verdict 为可接受。
