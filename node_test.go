@@ -76,8 +76,7 @@ func TestFillPercentOneUsesUnifiedSplitPolicy(t *testing.T) {
 	const entries = 6
 	base := bucketLayout{fillPercent: 1.0, leafMaxNodeSize: 1024, branchMaxNodeSize: 1024}
 	btreeBucket := &Bucket{layout: base}
-	appendBucket := &Bucket{layout: base, tx: &Tx{}}
-	appendBucket.layout.mode = BucketModeAppend
+	secondBucket := &Bucket{layout: base, tx: &Tx{}}
 
 	newNode := func(bucket *Bucket) *node {
 		n := &node{bucket: bucket, isLeaf: true}
@@ -90,9 +89,9 @@ func TestFillPercentOneUsesUnifiedSplitPolicy(t *testing.T) {
 	// Leave the protected right-side entries out of the threshold calculation.
 	maxSize := nodeHeaderOverheadBytes + (entries-1)*inodeSize(inode{key: []byte("0"), value: []byte("v")}) + 1
 	gotBTree := newNode(btreeBucket).splitIndex(maxSize)
-	gotAppend := newNode(appendBucket).splitIndex(maxSize)
-	if gotBTree != gotAppend {
-		t.Fatalf("fill=1 split indexes differ: btree=%d append=%d", gotBTree, gotAppend)
+	gotSecond := newNode(secondBucket).splitIndex(maxSize)
+	if gotBTree != gotSecond {
+		t.Fatalf("fill=1 split indexes differ: first=%d second=%d", gotBTree, gotSecond)
 	}
 }
 
@@ -121,7 +120,7 @@ func TestRebalanceDoesNotMergeOversizedSibling(t *testing.T) {
 	}
 }
 
-func TestUnifiedAppendMarkerPreservesSnapshotIsolation(t *testing.T) {
+func TestFillPercentOnePreservesSnapshotIsolation(t *testing.T) {
 	db, err := Open("", 0600, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -132,7 +131,7 @@ func TestUnifiedAppendMarkerPreservesSnapshotIsolation(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		b.SetAppendOptimized()
+		b.SetFillPercent(1.0)
 		b.SetLeafNodeSize(256)
 		b.SetBranchNodeSize(256)
 		for i := 0; i < 200; i++ {
@@ -194,7 +193,7 @@ func TestDefaultBucketLayoutNodeSizes(t *testing.T) {
 	}
 }
 
-func TestAppendModeSplitsLeavesBounded(t *testing.T) {
+func TestFillPercentOneSplitsLeavesBounded(t *testing.T) {
 	const leafLimit = 256
 
 	db, err := Open(filepath.Join(t.TempDir(), "append.db"), 0600, nil)
@@ -208,7 +207,7 @@ func TestAppendModeSplitsLeavesBounded(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		b.SetAppendOptimized()
+		b.SetFillPercent(1.0)
 		b.SetLeafNodeSize(leafLimit)
 		b.SetBranchNodeSize(256)
 		value := []byte("0123456789abcdef")
@@ -265,10 +264,9 @@ func TestBucketLayoutPersistsAcrossTransactions(t *testing.T) {
 
 	if err := db.Update(func(tx *Tx) error {
 		b := tx.Bucket([]byte("key"))
-		b.SetAppendOptimized()
+		b.SetFillPercent(1.0)
 		b.SetLeafNodeSize(leafLimit)
 		b.SetBranchNodeSize(branchLimit)
-		b.SetAppendRightMinKeys(3)
 		return nil
 	}); err != nil {
 		t.Fatal(err)
@@ -276,9 +274,6 @@ func TestBucketLayoutPersistsAcrossTransactions(t *testing.T) {
 
 	if err := db.Update(func(tx *Tx) error {
 		b := tx.Bucket([]byte("key"))
-		if b.layout.mode != BucketModeAppend {
-			t.Fatalf("mode = %d, want append", b.layout.mode)
-		}
 		if b.FillPercent() != 1.0 {
 			t.Fatalf("fill percent = %f, want 1.0", b.FillPercent())
 		}
@@ -290,9 +285,6 @@ func TestBucketLayoutPersistsAcrossTransactions(t *testing.T) {
 		}
 		if b.layout.branchMaxNodeSize != branchLimit {
 			t.Fatalf("branch node size = %d, want %d", b.layout.branchMaxNodeSize, branchLimit)
-		}
-		if b.layout.appendRightMinKey != 3 {
-			t.Fatalf("append right min keys = %d, want 3", b.layout.appendRightMinKey)
 		}
 
 		value := []byte("0123456789abcdef")
@@ -328,7 +320,7 @@ func TestBucketLayoutPersistsAcrossTransactions(t *testing.T) {
 	}
 }
 
-func TestAppendModeCompactRemovesEmptyLeftNodes(t *testing.T) {
+func TestFillPercentOneCompactRemovesEmptyLeftNodes(t *testing.T) {
 	const (
 		nKeys     = 200
 		keepKeys  = 4
@@ -347,7 +339,7 @@ func TestAppendModeCompactRemovesEmptyLeftNodes(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		b.SetAppendOptimized()
+		b.SetFillPercent(1.0)
 		b.SetLeafNodeSize(leafLimit)
 		b.SetBranchNodeSize(leafLimit)
 		for i := 0; i < nKeys; i++ {
@@ -393,7 +385,7 @@ func TestAppendModeCompactRemovesEmptyLeftNodes(t *testing.T) {
 	}
 }
 
-func TestAppendModeCompactionMergesSparseLeaves(t *testing.T) {
+func TestFillPercentOneCompactionMergesSparseLeaves(t *testing.T) {
 	const (
 		total     = 2_000
 		liveEvery = 50
@@ -412,7 +404,7 @@ func TestAppendModeCompactionMergesSparseLeaves(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		bucket.SetAppendOptimized()
+		bucket.SetFillPercent(1.0)
 		bucket.SetLeafNodeSize(nodeLimit)
 		bucket.SetBranchNodeSize(nodeLimit)
 		for i := 0; i < total; i++ {
@@ -533,7 +525,6 @@ func TestLargeValuesDeleteFirstKeyThenEmptyLeaf(t *testing.T) {
 		{
 			name: "btree-fill-90-left",
 			configure: func(b *Bucket) {
-				b.SetMode(BucketModeBTree)
 				b.SetFillPercent(0.9)
 			},
 			leafIndex: func(int) int { return 0 },
@@ -541,7 +532,6 @@ func TestLargeValuesDeleteFirstKeyThenEmptyLeaf(t *testing.T) {
 		{
 			name: "btree-fill-90-middle",
 			configure: func(b *Bucket) {
-				b.SetMode(BucketModeBTree)
 				b.SetFillPercent(0.9)
 			},
 			leafIndex: func(n int) int { return n / 2 },
@@ -549,7 +539,6 @@ func TestLargeValuesDeleteFirstKeyThenEmptyLeaf(t *testing.T) {
 		{
 			name: "btree-fill-90-right",
 			configure: func(b *Bucket) {
-				b.SetMode(BucketModeBTree)
 				b.SetFillPercent(0.9)
 			},
 			leafIndex: func(n int) int { return n - 1 },
@@ -557,21 +546,21 @@ func TestLargeValuesDeleteFirstKeyThenEmptyLeaf(t *testing.T) {
 		{
 			name: "append-left",
 			configure: func(b *Bucket) {
-				b.SetAppendOptimized()
+				b.SetFillPercent(1.0)
 			},
 			leafIndex: func(int) int { return 0 },
 		},
 		{
 			name: "append-middle",
 			configure: func(b *Bucket) {
-				b.SetAppendOptimized()
+				b.SetFillPercent(1.0)
 			},
 			leafIndex: func(n int) int { return n / 2 },
 		},
 		{
 			name: "append-right",
 			configure: func(b *Bucket) {
-				b.SetAppendOptimized()
+				b.SetFillPercent(1.0)
 			},
 			leafIndex: func(n int) int { return n - 1 },
 		},
@@ -676,11 +665,11 @@ func testLargeValuesDeleteFirstKeyThenEmptyLeaf(t *testing.T, configure func(*Bu
 	}
 }
 
-// TestAppendModeIncrementalLeavesBounded verifies the intended use case
+// TestFillPercentOneIncrementalLeavesBounded verifies the intended use case
 // (small appends spread across many txns, like etcd UnsafeSeqPut): every
 // committed leaf stays under the configured node-size limit, and the tree still
 // passes Tx.Check.
-func TestAppendModeIncrementalLeavesBounded(t *testing.T) {
+func TestFillPercentOneIncrementalLeavesBounded(t *testing.T) {
 	const (
 		nKeys       = 400
 		leafLimit   = 256
@@ -703,7 +692,7 @@ func TestAppendModeIncrementalLeavesBounded(t *testing.T) {
 	for i := 0; i < nKeys; i++ {
 		if err := db.Update(func(tx *Tx) error {
 			b := tx.Bucket([]byte("key"))
-			b.SetAppendOptimized()
+			b.SetFillPercent(1.0)
 			b.SetLeafNodeSize(leafLimit)
 			b.SetBranchNodeSize(branchLimit)
 			return b.Put([]byte(fmt.Sprintf("%08d", i)), value)
@@ -737,7 +726,7 @@ func TestAppendModeIncrementalLeavesBounded(t *testing.T) {
 	}
 }
 
-// TestBTreeModeLeavesBounded is a regression guard: the default BucketModeBTree
+// TestBTreeModeLeavesBounded is a regression guard for the default BTree
 // path still respects explicit node-size limits under heavy splits.
 func TestBTreeModeLeavesBounded(t *testing.T) {
 	const leafLimit = 256
@@ -754,7 +743,6 @@ func TestBTreeModeLeavesBounded(t *testing.T) {
 			return err
 		}
 		// Explicitly default mode + small node size to force many splits.
-		b.SetMode(BucketModeBTree)
 		b.SetLeafNodeSize(leafLimit)
 		b.SetBranchNodeSize(256)
 		value := []byte("0123456789abcdef")

@@ -158,10 +158,9 @@ func TestBucket_LayoutSetters(t *testing.T) {
 		b.SetFillPercent(1.5)
 		assert.Equal(t, 1.0, b.FillPercent())
 
-		b.SetMode(bolt.BucketModeAppend)
 		b.SetLeafNodeSize(2 << 20)
 		b.SetBranchNodeSize(256 << 10)
-		b.SetAppendOptimized()
+		b.SetFillPercent(1.0)
 		assert.Equal(t, 1.0, b.FillPercent())
 
 		return nil

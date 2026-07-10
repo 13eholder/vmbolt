@@ -22,21 +22,10 @@ const (
 // DefaultFillPercent is the percentage that split nodes are filled.
 const DefaultFillPercent = 0.5
 
-// BucketMode is retained as a configuration marker; split policy is unified
-// and all modes use the regular B+tree splitter.
-type BucketMode uint8
-
-const (
-	BucketModeBTree BucketMode = iota
-	BucketModeAppend
-)
-
 type bucketLayout struct {
-	mode              BucketMode
 	fillPercent       float64
 	leafMaxNodeSize   int
 	branchMaxNodeSize int
-	appendRightMinKey int
 }
 
 func defaultBucketLayout() bucketLayout {
@@ -67,7 +56,6 @@ func newBucket(tx *Tx, name string) *Bucket {
 	if tx != nil && tx.base != nil {
 		if st := tx.base.buckets[name]; st != nil {
 			layout = st.layout
-			layout = normalizeBucketLayout(layout)
 		}
 	}
 	b := &Bucket{
@@ -174,15 +162,6 @@ func (b *Bucket) FillPercent() float64 {
 	return b.layout.fillPercent
 }
 
-// SetMode is retained for source compatibility; split policy is unified.
-func (b *Bucket) SetMode(mode BucketMode) {
-	if mode != BucketModeAppend {
-		mode = BucketModeBTree
-	}
-	b.layout.mode = mode
-	b.layoutDirty = true
-}
-
 // SetLeafNodeSize sets the leaf-node split threshold for this bucket.
 // Non-positive values keep the existing threshold. On writable transactions the
 // setting is committed as bucket metadata and reused by later transactions.
@@ -203,26 +182,6 @@ func (b *Bucket) SetBranchNodeSize(maxBytes int) {
 	}
 }
 
-// SetAppendRightMinKeys is retained for source compatibility; it no longer
-// changes the unified B+tree split policy.
-func (b *Bucket) SetAppendRightMinKeys(minKeys int) {
-	if minKeys < 1 {
-		minKeys = 1
-	}
-	b.layout.appendRightMinKey = minKeys
-	b.layoutDirty = true
-}
-
-// SetAppendOptimized selects fill=1.0; append has no separate split path.
-func (b *Bucket) SetAppendOptimized() {
-	b.SetMode(BucketModeAppend)
-	b.SetFillPercent(1.0)
-}
-
-func (b *Bucket) AssertAppendOptimized() {
-	Assert(b.layout.fillPercent == 1.0, "bucket is not append-optimized")
-}
-
 func clampFillPercent(fillPercent float64) float64 {
 	if fillPercent < minFillPercent {
 		return minFillPercent
@@ -231,33 +190,6 @@ func clampFillPercent(fillPercent float64) float64 {
 		return maxFillPercent
 	}
 	return fillPercent
-}
-
-func normalizeBucketLayout(layout bucketLayout) bucketLayout {
-	// switch layout.mode {
-	// case BucketModeBTree, BucketModeAppend:
-	// default:
-	// 	layout.mode = BucketModeBTree
-	// }
-	// if layout.fillPercent == 0 {
-	// 	layout.fillPercent = DefaultFillPercent
-	// } else {
-	// 	layout.fillPercent = clampFillPercent(layout.fillPercent)
-	// }
-	// if layout.leafMaxNodeSize <= 0 {
-	// 	layout.leafMaxNodeSize = defaultLeafMaxNodeSizeBytes
-	// } else {
-	// 	layout.leafMaxNodeSize = normalizeNodeSize(layout.leafMaxNodeSize)
-	// }
-	// if layout.branchMaxNodeSize <= 0 {
-	// 	layout.branchMaxNodeSize = defaultBranchMaxNodeSizeBytes
-	// } else {
-	// 	layout.branchMaxNodeSize = normalizeNodeSize(layout.branchMaxNodeSize)
-	// }
-	// if layout.appendRightMinKey < 1 {
-	// 	layout.appendRightMinKey = 1
-	// }
-	return layout
 }
 
 func normalizeNodeSize(sz int) int {
@@ -461,7 +393,7 @@ func (b *Bucket) publishRoot() *bucketState {
 	}
 	return &bucketState{
 		root:   root,
-		layout: normalizeBucketLayout(b.layout),
+		layout: b.layout,
 		size:   size,
 	}
 }

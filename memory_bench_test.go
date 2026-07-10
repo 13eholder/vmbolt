@@ -54,12 +54,8 @@ func BenchmarkPut_128B(b *testing.B) {
 	benchmarkPut(b, 128)
 }
 
-// benchmarkSeqPutAppendMode measures the write path for the etcd schema.Key
-// workload: monotonically increasing keys, one put per txn. It compares the
-// default BTree split policy against BucketModeAppend (which keeps left
-// leaves and keeps a small right append target). Large leaf node size mirrors
-// the recommended etcd layout (multi-MiB leaves for ~50KB pod objects).
-func benchmarkSeqPutAppendMode(b *testing.B, appendMode bool, leafBytes int) {
+// benchmarkSeqPut measures monotonically increasing schema.Key writes.
+func benchmarkSeqPut(b *testing.B, fillPercent float64, leafBytes int) {
 	b.Helper()
 	path := fmt.Sprintf("%s/bench-append.db", b.TempDir())
 
@@ -82,13 +78,9 @@ func benchmarkSeqPutAppendMode(b *testing.B, appendMode bool, leafBytes int) {
 	for i := 0; i < b.N; i++ {
 		err := db.Update(func(tx *bolt.Tx) error {
 			bucket := tx.Bucket([]byte("seq"))
-			if appendMode {
-				bucket.SetAppendOptimized()
-				bucket.SetLeafNodeSize(leafBytes)
-				bucket.SetBranchNodeSize(256 << 10)
-			} else {
-				bucket.SetFillPercent(0.9)
-			}
+			bucket.SetFillPercent(fillPercent)
+			bucket.SetLeafNodeSize(leafBytes)
+			bucket.SetBranchNodeSize(256 << 10)
 			return bucket.Put([]byte(fmt.Sprintf("%016d", i)), value)
 		})
 		if err != nil {
@@ -97,12 +89,8 @@ func benchmarkSeqPutAppendMode(b *testing.B, appendMode bool, leafBytes int) {
 	}
 }
 
-func BenchmarkSeqPut_BTreeMode(b *testing.B) {
-	benchmarkSeqPutAppendMode(b, false, 1<<20)
-}
-
-func BenchmarkSeqPut_AppendMode(b *testing.B) {
-	benchmarkSeqPutAppendMode(b, true, 1<<20)
+func BenchmarkSeqPut_Fill90(b *testing.B) {
+	benchmarkSeqPut(b, 0.9, 1<<20)
 }
 
 func BenchmarkPut_1KB(b *testing.B) {
@@ -381,9 +369,8 @@ func reportLatencyPercentiles(b *testing.B, latencies []time.Duration) {
 	b.ReportMetric(float64(p99.Nanoseconds()), "ns/p99")
 }
 
-// benchmarkSeqPutSmallLeaf forces frequent splits (small leaf) so the
-// append-vs-btree *split path* difference is actually exercised.
-func benchmarkSeqPutSmallLeaf(b *testing.B, appendMode bool) {
+// benchmarkSeqPutSmallLeaf forces frequent splits with a small leaf.
+func benchmarkSeqPutSmallLeaf(b *testing.B) {
 	b.Helper()
 	path := fmt.Sprintf("%s/bench-small.db", b.TempDir())
 	db, err := bolt.Open(path, 0600, nil)
@@ -400,15 +387,9 @@ func benchmarkSeqPutSmallLeaf(b *testing.B, appendMode bool) {
 	for i := 0; i < b.N; i++ {
 		err := db.Update(func(tx *bolt.Tx) error {
 			bucket := tx.Bucket([]byte("seq"))
-			if appendMode {
-				bucket.SetAppendOptimized()
-				bucket.SetLeafNodeSize(4096) // ~6 values per leaf -> split often
-				bucket.SetBranchNodeSize(4096)
-			} else {
-				bucket.SetFillPercent(0.9)
-				bucket.SetLeafNodeSize(4096)
-				bucket.SetBranchNodeSize(4096)
-			}
+			bucket.SetFillPercent(0.9)
+			bucket.SetLeafNodeSize(4096)
+			bucket.SetBranchNodeSize(4096)
 			return bucket.Put([]byte(fmt.Sprintf("%016d", i)), value)
 		})
 		if err != nil {
@@ -417,12 +398,10 @@ func benchmarkSeqPutSmallLeaf(b *testing.B, appendMode bool) {
 	}
 }
 
-func BenchmarkSeqPutSmallLeaf_BTreeMode(b *testing.B)  { benchmarkSeqPutSmallLeaf(b, false) }
-func BenchmarkSeqPutSmallLeaf_AppendMode(b *testing.B) { benchmarkSeqPutSmallLeaf(b, true) }
+func BenchmarkSeqPutSmallLeaf_BTreeMode(b *testing.B) { benchmarkSeqPutSmallLeaf(b) }
 
-// benchmarkScanAfterLoad measures the READ side after loading N keys: append
-// mode should produce a ladder of full left leaves, btree mode a balanced tree.
-func benchmarkScanAfterLoad(b *testing.B, appendMode bool) {
+// benchmarkScanAfterLoad measures the READ side after loading N keys.
+func benchmarkScanAfterLoad(b *testing.B) {
 	b.Helper()
 	path := fmt.Sprintf("%s/bench-scan.db", b.TempDir())
 	db, err := bolt.Open(path, 0600, nil)
@@ -436,13 +415,7 @@ func benchmarkScanAfterLoad(b *testing.B, appendMode bool) {
 		if err != nil {
 			return err
 		}
-		if appendMode {
-			bucket.SetAppendOptimized()
-			bucket.SetLeafNodeSize(64 * 1024)
-			bucket.SetBranchNodeSize(64 * 1024)
-		} else {
-			bucket.SetFillPercent(0.9)
-		}
+		bucket.SetFillPercent(0.9)
 		value := make([]byte, 512)
 		for i := 0; i < N; i++ {
 			if err := bucket.Put([]byte(fmt.Sprintf("%016d", i)), value); err != nil {
@@ -467,5 +440,4 @@ func benchmarkScanAfterLoad(b *testing.B, appendMode bool) {
 	}
 }
 
-func BenchmarkScanAfterLoad_BTreeMode(b *testing.B)  { benchmarkScanAfterLoad(b, false) }
-func BenchmarkScanAfterLoad_AppendMode(b *testing.B) { benchmarkScanAfterLoad(b, true) }
+func BenchmarkScanAfterLoad_BTreeMode(b *testing.B) { benchmarkScanAfterLoad(b) }
