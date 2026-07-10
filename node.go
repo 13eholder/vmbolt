@@ -36,15 +36,16 @@ type inode struct {
 // builds it and immutable by convention once published in a bucketState (i.e.
 // reachable from a published root with the transaction done).
 type node struct {
-	bucket     *Bucket
-	isLeaf     bool
-	unbalanced bool
-	spilled    bool
-	deleted    bool
-	key        []byte
-	parent     *node
-	inodes     []inode
-	appendHint bool
+	bucket      *Bucket
+	isLeaf      bool
+	unbalanced  bool
+	spilled     bool
+	deleted     bool
+	key         []byte
+	parent      *node
+	inodes      []inode
+	appendHint  bool
+	subtreeSize int64
 }
 
 // root returns the top-level node this node is attached to.

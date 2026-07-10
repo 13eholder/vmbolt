@@ -111,6 +111,7 @@ func (b *Bucket) writableRoot() *node {
 	if b.rootNode != nil {
 		return b.rootNode
 	}
+	b.tx.treeDirty = true
 	var root *node
 	if bs := b.baseState(); bs != nil && bs.root != nil {
 		root = b.copyNode(bs.root)
@@ -127,10 +128,11 @@ func (b *Bucket) writableRoot() *node {
 // reference the original children, which are materialized lazily on write.
 func (b *Bucket) copyNode(orig *node) *node {
 	return &node{
-		bucket: b,
-		isLeaf: orig.isLeaf,
-		key:    orig.key,
-		inodes: append([]inode(nil), orig.inodes...),
+		bucket:      b,
+		isLeaf:      orig.isLeaf,
+		key:         orig.key,
+		inodes:      append([]inode(nil), orig.inodes...),
+		subtreeSize: orig.subtreeSize,
 	}
 }
 
@@ -420,7 +422,26 @@ func (b *Bucket) spill() error {
 		return err
 	}
 	b.rootNode = b.rootNode.root()
+	b.refreshDirtySubtreeSize(b.rootNode)
 	return nil
+}
+
+// refreshDirtySubtreeSize refreshes cached sizes for the materialized part of
+// the tree while reusing totals from unchanged published subtrees.
+func (b *Bucket) refreshDirtySubtreeSize(n *node) int64 {
+	sz := int64(n.size())
+	if !n.isLeaf {
+		for i := range n.inodes {
+			child := n.inodes[i].child
+			if b.dirty[child] {
+				sz += b.refreshDirtySubtreeSize(child)
+			} else {
+				sz += child.subtreeSize
+			}
+		}
+	}
+	n.subtreeSize = sz
+	return sz
 }
 
 // rebalance rebalances every node touched in this tx.
@@ -439,16 +460,20 @@ func (b *Bucket) publishRoot() *bucketState {
 		return b.baseState()
 	}
 	root := b.rootNode
+	size := int64(0)
 	if root == nil {
 		if bs := b.baseState(); bs != nil {
 			root = bs.root
+			size = bs.size
 		}
 	} else {
+		size = root.subtreeSize
 		b.detachPublishedNodes()
 	}
 	return &bucketState{
 		root:   root,
 		layout: normalizeBucketLayout(b.layout),
+		size:   size,
 	}
 }
 

@@ -28,8 +28,9 @@ type Tx struct {
 	bctx map[string]*Bucket
 
 	// Pending bucket-directory mutations.
-	created map[string]struct{}
-	deleted map[string]struct{}
+	created   map[string]struct{}
+	deleted   map[string]struct{}
+	treeDirty bool
 
 	stats          TxStats
 	commitHandlers []func()
@@ -52,6 +53,10 @@ func (tx *Tx) Stats() TxStats {
 
 // Size returns the logical payload size of the whole database view in bytes.
 func (tx *Tx) Size() int64 {
+	if !tx.hasPendingChanges() {
+		return tx.base.size
+	}
+
 	var size int64
 	seen := make(map[string]bool, len(tx.bctx))
 
@@ -75,26 +80,16 @@ func (tx *Tx) Size() int64 {
 	return size
 }
 
+func (tx *Tx) hasPendingChanges() bool {
+	return tx.treeDirty || len(tx.created) != 0 || len(tx.deleted) != 0
+}
+
 // bucketStateSize returns the logical payload size of a committed bucket.
 func bucketStateSize(st *bucketState) int64 {
-	if st == nil || st.root == nil {
+	if st == nil {
 		return 0
 	}
-	var sz int64
-	var walk func(n *node)
-	walk = func(n *node) {
-		if n == nil {
-			return
-		}
-		sz += int64(n.size())
-		if !n.isLeaf {
-			for i := range n.inodes {
-				walk(n.inodes[i].child)
-			}
-		}
-	}
-	walk(st.root)
-	return sz
+	return st.size
 }
 
 // Inspect returns the structure of the database: a synthetic "root" whose
@@ -324,18 +319,28 @@ func (tx *Tx) Commit() (err error) {
 
 	newBuckets := make(map[string]*bucketState, len(tx.base.buckets)+len(tx.created))
 	maps.Copy(newBuckets, tx.base.buckets)
+	newSize := tx.base.size
 	for name := range tx.deleted {
+		if old := tx.base.buckets[name]; old != nil {
+			newSize -= old.size
+		}
 		delete(newBuckets, name)
 	}
 	for name, b := range tx.bctx {
 		if _, deleted := tx.deleted[name]; deleted {
 			continue
 		}
-		newBuckets[name] = b.publishRoot()
+		if old := tx.base.buckets[name]; old != nil {
+			newSize -= old.size
+		}
+		published := b.publishRoot()
+		newBuckets[name] = published
+		newSize += published.size
 	}
 
 	tx.db.state.Store(&dbState{
 		buckets: newBuckets,
+		size:    newSize,
 	})
 
 	tx.stats.IncCommitTime(time.Since(commitStart))
@@ -386,6 +391,7 @@ func (tx *Tx) close() {
 	tx.bctx = nil
 	tx.created = nil
 	tx.deleted = nil
+	tx.treeDirty = false
 }
 
 func (tx *Tx) closed() bool {

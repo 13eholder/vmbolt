@@ -738,3 +738,43 @@ func BenchmarkCommitScaling(b *testing.B) {
 		})
 	}
 }
+
+var benchmarkTxSizeResult int64
+
+// BenchmarkTxSizeScaling measures only Size on a pinned committed view.
+func BenchmarkTxSizeScaling(b *testing.B) {
+	for _, count := range []int{1_000, 100_000} {
+		b.Run(fmt.Sprintf("keys=%d", count), func(b *testing.B) {
+			db, err := bolt.Open("", 0600, nil)
+			require.NoError(b, err)
+			defer db.Close()
+
+			require.NoError(b, db.Update(func(tx *bolt.Tx) error {
+				bucket, err := tx.CreateBucket([]byte("data"))
+				if err != nil {
+					return err
+				}
+				for i := 0; i < count; i++ {
+					key := []byte(fmt.Sprintf("%08d", i))
+					if err := bucket.Put(key, []byte("value")); err != nil {
+						return err
+					}
+				}
+				return nil
+			}))
+
+			tx, err := db.Begin(false)
+			require.NoError(b, err)
+			defer tx.Rollback()
+
+			b.ReportAllocs()
+			b.ResetTimer()
+			var result int64
+			for i := 0; i < b.N; i++ {
+				result = tx.Size()
+			}
+			b.StopTimer()
+			benchmarkTxSizeResult = result
+		})
+	}
+}

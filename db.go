@@ -58,12 +58,14 @@ type DB struct {
 type bucketState struct {
 	root   *node
 	layout bucketLayout
+	size   int64
 }
 
 // dbState is the immutable, globally-published database view pinned by every
 // read transaction at Begin time.
 type dbState struct {
 	buckets map[string]*bucketState
+	size    int64
 }
 
 // GoString returns the Go string representation of the database.
