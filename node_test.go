@@ -147,7 +147,11 @@ func TestFillPercentOnePreservesSnapshotIsolation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer readTx.Rollback()
+	defer func() {
+		if err := readTx.Rollback(); err != nil {
+			t.Fatalf("rollback read tx: %v", err)
+		}
+	}()
 	if err := db.Update(func(tx *Tx) error {
 		b := tx.Bucket([]byte("key"))
 		for i := 0; i < 150; i++ {

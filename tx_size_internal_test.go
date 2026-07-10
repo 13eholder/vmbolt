@@ -33,7 +33,11 @@ func TestTxSizeUsesPinnedPublishedTotal(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer tx.Rollback()
+	defer func() {
+		if err := tx.Rollback(); err != nil {
+			t.Fatalf("rollback tx: %v", err)
+		}
+	}()
 
 	want := tx.Size()
 	state := tx.base.buckets["data"]
@@ -78,7 +82,11 @@ func TestTxSizeCacheMatchesTransactionView(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer oldRead.Rollback()
+	defer func() {
+		if err := oldRead.Rollback(); err != nil {
+			t.Fatalf("rollback old read tx: %v", err)
+		}
+	}()
 	oldSize := oldRead.Size()
 	assertTxSizeMatchesWalk(t, oldRead)
 
@@ -210,7 +218,11 @@ func TestTxSizeCacheHandlesBucketDirectoryMutationEdges(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer oldRead.Rollback()
+	defer func() {
+		if err := oldRead.Rollback(); err != nil {
+			t.Fatalf("rollback old read tx: %v", err)
+		}
+	}()
 	oldSize := oldRead.Size()
 
 	createDelete, err := db.Begin(true)

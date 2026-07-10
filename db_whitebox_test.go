@@ -765,7 +765,7 @@ func BenchmarkTxSizeScaling(b *testing.B) {
 
 			tx, err := db.Begin(false)
 			require.NoError(b, err)
-			defer tx.Rollback()
+			defer func() { require.NoError(b, tx.Rollback()) }()
 
 			b.ReportAllocs()
 			b.ResetTimer()
