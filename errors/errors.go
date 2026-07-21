@@ -10,15 +10,13 @@ var (
 	// is opened or after it is closed.
 	ErrDatabaseNotOpen = errors.New("database not open")
 
-	// ErrVersionMismatch is returned when the data file was created with a
-	// different version of Bolt.
+	// ErrVersionMismatch is retained for API compatibility.
 	ErrVersionMismatch = errors.New("version mismatch")
 
-	// ErrChecksum is returned when a checksum mismatch occurs on either of the two meta pages.
+	// ErrChecksum is returned when a snapshot checksum mismatch occurs.
 	ErrChecksum = errors.New("checksum error")
 
-	// ErrTimeout is returned when a database cannot obtain an exclusive lock
-	// on the data file after the timeout passed to Open().
+	// ErrTimeout is retained for API compatibility.
 	ErrTimeout = errors.New("timeout")
 
 	// ErrSnapshotCorrupt is returned when a BMSP snapshot is malformed,
@@ -74,7 +72,7 @@ var (
 	// ErrValueTooLarge is returned when inserting a value that is larger than MaxValueSize.
 	ErrValueTooLarge = errors.New("value too large")
 
-	// ErrMaxSizeReached is returned when the configured maximum size of the data file is reached.
+	// ErrMaxSizeReached is retained for API compatibility.
 	ErrMaxSizeReached = errors.New("database reached maximum size")
 
 	// ErrIncompatibleValue is returned when trying to create or delete a bucket

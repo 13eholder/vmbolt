@@ -1,10 +1,10 @@
 package vmbolt_test
 
 import (
-	"bytes"
 	"errors"
 	"fmt"
 	"log"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -109,6 +109,74 @@ func TestTx_Check_Concurrent(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+func TestCheck_PublicWellFormedDatabase(t *testing.T) {
+	db := mustOpenMem(t)
+	defer db.Close()
+
+	mustOk(t, db.Update(func(tx *bolt.Tx) error {
+		for _, name := range []string{"alpha", "beta"} {
+			b, err := tx.CreateBucket([]byte(name))
+			if err != nil {
+				return err
+			}
+			for i := 0; i < 1000; i++ {
+				if err := b.Put([]byte(fmt.Sprintf("key-%04d", i)), []byte("value")); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	}))
+
+	mustOk(t, db.View(func(tx *bolt.Tx) error {
+		for err := range tx.Check() {
+			t.Fatalf("unexpected check error: %v", err)
+		}
+		return nil
+	}))
+}
+
+func TestCheck_PublicOptionsAccepted(t *testing.T) {
+	db := mustOpenMem(t)
+	defer db.Close()
+
+	mustOk(t, db.Update(func(tx *bolt.Tx) error {
+		b, err := tx.CreateBucket([]byte("data"))
+		if err != nil {
+			return err
+		}
+		return b.Put([]byte("k"), []byte("v"))
+	}))
+
+	mustOk(t, db.View(func(tx *bolt.Tx) error {
+		for err := range tx.Check(bolt.WithKVStringer(bolt.HexKVStringer())) {
+			t.Fatalf("unexpected check error: %v", err)
+		}
+		return nil
+	}))
+}
+
+func TestCheck_PublicClosedTransactionReportsError(t *testing.T) {
+	db := mustOpenMem(t)
+	defer db.Close()
+
+	tx, err := db.Begin(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+
+	var got []string
+	for err := range tx.Check() {
+		got = append(got, err.Error())
+	}
+	if len(got) != 1 || !strings.Contains(got[0], "no pinned snapshot") {
+		t.Fatalf("closed tx check errors = %v", got)
 	}
 }
 
@@ -577,131 +645,6 @@ func TestTx_OnCommit_Rollback(t *testing.T) {
 		t.Fatalf("unexpected error: %s", err)
 	} else if x != 0 {
 		t.Fatalf("unexpected x: %d", x)
-	}
-}
-
-// Ensure that the database can be copied to a file path.
-func TestTx_CopyFile(t *testing.T) {
-	t.Skip("not applicable to pure memory mode")
-	db := mustCreateDB(t)
-
-	path := tempfile()
-	if err := db.Update(func(tx *bolt.Tx) error {
-		b, err := tx.CreateBucket([]byte("widgets"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := b.Put([]byte("foo"), []byte("bar")); err != nil {
-			t.Fatal(err)
-		}
-		if err := b.Put([]byte("baz"), []byte("bat")); err != nil {
-			t.Fatal(err)
-		}
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
-
-	if err := db.View(func(tx *bolt.Tx) error {
-		return tx.CopyFile(path, 0600)
-	}); err != nil {
-		t.Fatal(err)
-	}
-
-	db2, err := bolt.Open(path, 0600, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	if err := db2.View(func(tx *bolt.Tx) error {
-		if v := tx.Bucket([]byte("widgets")).Get([]byte("foo")); !bytes.Equal(v, []byte("bar")) {
-			t.Fatalf("unexpected value: %v", v)
-		}
-		if v := tx.Bucket([]byte("widgets")).Get([]byte("baz")); !bytes.Equal(v, []byte("bat")) {
-			t.Fatalf("unexpected value: %v", v)
-		}
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
-
-	if err := db2.Close(); err != nil {
-		t.Fatal(err)
-	}
-}
-
-type failWriterError struct{}
-
-func (failWriterError) Error() string {
-	return "error injected for tests"
-}
-
-type failWriter struct {
-	// fail after this many bytes
-	After int
-}
-
-func (f *failWriter) Write(p []byte) (n int, err error) {
-	n = len(p)
-	if n > f.After {
-		n = f.After
-		err = failWriterError{}
-	}
-	f.After -= n
-	return n, err
-}
-
-// Ensure that Copy handles write errors right.
-func TestTx_CopyFile_Error_Meta(t *testing.T) {
-	t.Skip("not applicable to pure memory mode")
-	db := mustCreateDB(t)
-	if err := db.Update(func(tx *bolt.Tx) error {
-		b, err := tx.CreateBucket([]byte("widgets"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := b.Put([]byte("foo"), []byte("bar")); err != nil {
-			t.Fatal(err)
-		}
-		if err := b.Put([]byte("baz"), []byte("bat")); err != nil {
-			t.Fatal(err)
-		}
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
-
-	if err := db.View(func(tx *bolt.Tx) error {
-		return tx.Copy(&failWriter{})
-	}); err == nil || err.Error() != "meta 0 copy: error injected for tests" {
-		t.Fatalf("unexpected error: %v", err)
-	}
-}
-
-// Ensure that Copy handles write errors right.
-func TestTx_CopyFile_Error_Normal(t *testing.T) {
-	t.Skip("not applicable to pure memory mode")
-	db := mustCreateDB(t)
-	if err := db.Update(func(tx *bolt.Tx) error {
-		b, err := tx.CreateBucket([]byte("widgets"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := b.Put([]byte("foo"), []byte("bar")); err != nil {
-			t.Fatal(err)
-		}
-		if err := b.Put([]byte("baz"), []byte("bat")); err != nil {
-			t.Fatal(err)
-		}
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
-
-	if err := db.View(func(tx *bolt.Tx) error {
-		return tx.Copy(&failWriter{12 * 1024})
-	}); err == nil || err.Error() != "error injected for tests" {
-		t.Fatalf("unexpected error: %v", err)
 	}
 }
 

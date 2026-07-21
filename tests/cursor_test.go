@@ -56,7 +56,7 @@ func TestCursor_RepeatOperations(t *testing.T) {
 }
 
 func testCursorRepeatOperations_PrepareData(t *testing.T, b *bolt.Bucket) {
-	// ensure we have at least one branch page.
+	// Ensure we have at least one branch node.
 	for i := 0; i < 1000; i++ {
 		k := []byte(fmt.Sprintf("%05d", i))
 		err := b.Put(k, k)
@@ -547,8 +547,8 @@ func TestCursor_Restart(t *testing.T) {
 	}
 }
 
-// Ensure that a cursor can skip over empty pages that have been deleted.
-func TestCursor_First_EmptyPages(t *testing.T) {
+// Ensure that a cursor can skip over empty nodes after deletions.
+func TestCursor_First_EmptyNodes(t *testing.T) {
 	db := mustCreateDB(t)
 
 	// Create 1000 keys in the "widgets" bucket.
@@ -593,8 +593,8 @@ func TestCursor_First_EmptyPages(t *testing.T) {
 	}
 }
 
-// Ensure that a cursor can skip over empty pages that have been deleted.
-func TestCursor_Last_EmptyPages(t *testing.T) {
+// Ensure that a cursor can skip over empty nodes after deletions.
+func TestCursor_Last_EmptyNodes(t *testing.T) {
 	db := mustCreateDB(t)
 
 	// Create 1000 keys in the "widgets" bucket.
@@ -615,7 +615,7 @@ func TestCursor_Last_EmptyPages(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Delete last 800 elements to ensure last page is empty
+	// Delete the last 800 elements to exercise trailing empty nodes.
 	if err := db.Update(func(tx *bolt.Tx) error {
 		b := tx.Bucket([]byte("widgets"))
 		for i := 200; i < 1000; i++ {
@@ -851,7 +851,7 @@ func ExampleCursor_reverse() {
 		log.Fatal(err)
 	}
 
-	// Close the database to release the file lock.
+	// Close the database.
 	if err := db.Close(); err != nil {
 		log.Fatal(err)
 	}

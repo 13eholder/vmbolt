@@ -19,9 +19,7 @@ import (
 // Concurrent calls on the same transaction are safe: the published snapshot
 // is immutable, so each Check call walks it independently without locks.
 //
-// Options: WithKVStringer customizes key/value rendering in error messages;
-// WithPageId is accepted for API compatibility but is a no-op (the engine is
-// page-less).
+// Options: WithKVStringer customizes key/value rendering in error messages.
 //
 // Scope: only the committed snapshot the transaction pinned is validated.
 // Uncommitted, in-flight write-transaction mutations are NOT validated.
@@ -180,11 +178,10 @@ func checkNode(name string, n *node, ks KVStringer) []error {
 }
 
 // ===========================================================================================
-// Public diagnostic options/stringers are preserved for API compatibility.
+// Public diagnostic options/stringers.
 
 type checkConfig struct {
 	kvStringer KVStringer
-	pageId     uint64
 }
 
 // CheckOption configures Tx.Check.
@@ -206,14 +203,6 @@ func newCheckConfig(opts []CheckOption) *checkConfig {
 func WithKVStringer(kvStringer KVStringer) CheckOption {
 	return func(c *checkConfig) {
 		c.kvStringer = kvStringer
-	}
-}
-
-// WithPageId is retained for API compatibility; it is a no-op in the page-less
-// engine.
-func WithPageId(pageId uint64) CheckOption {
-	return func(c *checkConfig) {
-		c.pageId = pageId
 	}
 }
 

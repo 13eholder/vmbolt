@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"log"
-	"math/rand"
 	"os"
 	"strconv"
 	"strings"
@@ -121,7 +120,7 @@ func TestBucket_Put(t *testing.T) {
 	}
 }
 
-func TestBucket_Put_ValueMustRemainValidForTx(t *testing.T) {
+func TestBucket_Put_CloneValue(t *testing.T) {
 	db := mustCreateDB(t)
 
 	value := []byte("bar")
@@ -399,53 +398,6 @@ func TestBucket_Delete_Large(t *testing.T) {
 	}
 }
 
-// Deleting a very large list of keys will cause the freelist to use overflow.
-func TestBucket_Delete_FreelistOverflow(t *testing.T) {
-	if testing.Short() {
-		t.Skip("skipping test in short mode.")
-	}
-	t.Skip("page-based freelist overflow test not applicable to pure memory mode")
-
-	db := mustCreateDB(t)
-
-	k := make([]byte, 16)
-	// The bigger the pages - the more values we need to write.
-	for i := uint64(0); i < 8192; i++ {
-		if err := db.Update(func(tx *bolt.Tx) error {
-			b, err := tx.CreateBucketIfNotExists([]byte("0"))
-			if err != nil {
-				t.Fatalf("bucket error: %s", err)
-			}
-
-			for j := uint64(0); j < 1000; j++ {
-				binary.BigEndian.PutUint64(k[:8], i)
-				binary.BigEndian.PutUint64(k[8:], j)
-				if err := b.Put(k, nil); err != nil {
-					t.Fatalf("put error: %s", err)
-				}
-			}
-
-			return nil
-		}); err != nil {
-			t.Fatal(err)
-		}
-	}
-
-	// Delete all of them in one large transaction
-	if err := db.Update(func(tx *bolt.Tx) error {
-		b := tx.Bucket([]byte("0"))
-		c := b.Cursor()
-		for k, _ := c.First(); k != nil; k, _ = c.Next() {
-			if err := c.Delete(); err != nil {
-				t.Fatal(err)
-			}
-		}
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
-}
-
 // Ensure that deleting a key on a read-only bucket returns an error.
 func TestBucket_Delete_ReadOnly(t *testing.T) {
 	db := mustCreateDB(t)
@@ -664,121 +616,6 @@ func TestBucket_Put_ValueTooLarge(t *testing.T) {
 }
 
 // Ensure a bucket can calculate stats.
-func TestBucket_Stats(t *testing.T) {
-	t.Skip("page-based stats test not applicable to pure memory mode")
-	if testing.Short() {
-		t.Skip("skipping test in short mode")
-	}
-	t.Skip("page-based stats test not applicable to pure memory mode")
-
-	db := mustCreateDB(t)
-
-	// Add bucket with fewer keys but one big value.
-	bigKey := []byte("really-big-value")
-	for i := 0; i < 500; i++ {
-		if err := db.Update(func(tx *bolt.Tx) error {
-			b, err := tx.CreateBucketIfNotExists([]byte("woojits"))
-			if err != nil {
-				t.Fatal(err)
-			}
-
-			if err := b.Put([]byte(fmt.Sprintf("%03d", i)), []byte(strconv.Itoa(i))); err != nil {
-				t.Fatal(err)
-			}
-			return nil
-		}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	longKeyLength := 10*4096 + 17
-	if err := db.Update(func(tx *bolt.Tx) error {
-		if err := tx.Bucket([]byte("woojits")).Put(bigKey, []byte(strings.Repeat("*", longKeyLength))); err != nil {
-			t.Fatal(err)
-		}
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
-
-	db.MustCheck()
-
-	expected := bolt.BucketStats{
-		KeyN:        501,
-		Depth:       2,
-		BranchInuse: 149,
-		LeafInuse: 0 +
-			7*16 + // leaf node header (x leaf node count)
-			501*16 + // leaf elements
-			500*3 + len(bigKey) + // leaf keys
-			1*10 + 2*90 + 3*400 + longKeyLength, // leaf values: 10 * 1digit, 90*2digits, ...
-	}
-
-	if err := db.View(func(tx *bolt.Tx) error {
-		stats := tx.Bucket([]byte("woojits")).Stats()
-		t.Logf("Stats: %#v", stats)
-		assert.EqualValues(t, expected, stats, "stats differs from expectations")
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
-}
-
-// Ensure a bucket with random insertion utilizes fill percentage correctly.
-func TestBucket_Stats_RandomFill(t *testing.T) {
-	t.Skip("page-based stats test not applicable to pure memory mode")
-	if testing.Short() {
-		t.Skip("skipping test in short mode.")
-	} else if os.Getpagesize() != 4096 {
-		t.Skip("invalid page size for test")
-	}
-	t.Skip("page-based stats test not applicable to pure memory mode")
-
-	db := mustCreateDB(t)
-
-	// Add a set of values in random order. It will be the same random
-	// order so we can maintain consistency between test runs.
-	var count int
-	rand := rand.New(rand.NewSource(42))
-	for _, i := range rand.Perm(1000) {
-		if err := db.Update(func(tx *bolt.Tx) error {
-			b, err := tx.CreateBucketIfNotExists([]byte("woojits"))
-			if err != nil {
-				t.Fatal(err)
-			}
-			b.SetFillPercent(0.9)
-			for _, j := range rand.Perm(100) {
-				index := (j * 10000) + i
-				if err := b.Put([]byte(fmt.Sprintf("%d000000000000000", index)), []byte("0000000000")); err != nil {
-					t.Fatal(err)
-				}
-				count++
-			}
-			return nil
-		}); err != nil {
-			t.Fatal(err)
-		}
-	}
-
-	db.MustCheck()
-
-	if err := db.View(func(tx *bolt.Tx) error {
-		stats := tx.Bucket([]byte("woojits")).Stats()
-		if stats.KeyN != 100000 {
-			t.Fatalf("unexpected KeyN: %d", stats.KeyN)
-		}
-		if stats.BranchInuse != 130984 {
-			t.Fatalf("unexpected BranchInuse: %d", stats.BranchInuse)
-		}
-		if stats.LeafInuse != 4742482 {
-			t.Fatalf("unexpected LeafInuse: %d", stats.LeafInuse)
-		}
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
-}
-
-// Ensure a bucket can calculate stats.
 func TestBucket_Stats_Small(t *testing.T) {
 	db := mustCreateDB(t)
 
@@ -846,55 +683,6 @@ func TestBucket_Stats_EmptyBucket(t *testing.T) {
 			t.Fatalf("unexpected LeafInuse: %d", stats.LeafInuse)
 		}
 
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
-}
-
-// Ensure a large bucket can calculate stats.
-func TestBucket_Stats_Large(t *testing.T) {
-	t.Skip("page-based stats test not applicable to pure memory mode")
-	if testing.Short() {
-		t.Skip("skipping test in short mode.")
-	}
-	t.Skip("page-based stats test not applicable to pure memory mode")
-
-	db := mustCreateDB(t)
-
-	var index int
-	for i := 0; i < 100; i++ {
-		// Add bucket with lots of keys.
-		if err := db.Update(func(tx *bolt.Tx) error {
-			b, err := tx.CreateBucketIfNotExists([]byte("widgets"))
-			if err != nil {
-				t.Fatal(err)
-			}
-			for i := 0; i < 1000; i++ {
-				if err := b.Put([]byte(strconv.Itoa(index)), []byte(strconv.Itoa(index))); err != nil {
-					t.Fatal(err)
-				}
-				index++
-			}
-			return nil
-		}); err != nil {
-			t.Fatal(err)
-		}
-	}
-
-	db.MustCheck()
-
-	expected := bolt.BucketStats{
-		KeyN:        100000,
-		Depth:       3,
-		BranchInuse: 25257,
-		LeafInuse:   2596916,
-	}
-
-	if err := db.View(func(tx *bolt.Tx) error {
-		stats := tx.Bucket([]byte("widgets")).Stats()
-		t.Logf("Stats: %#v", stats)
-		assert.EqualValues(t, expected, stats, "stats differs from expectations")
 		return nil
 	}); err != nil {
 		t.Fatal(err)
@@ -1012,7 +800,7 @@ func TestBucket_Put_Multiple(t *testing.T) {
 	}
 }
 
-// Ensure that a transaction can delete all key/value pairs and return to a single leaf page.
+// Ensure that a transaction can delete all key/value pairs and return to a single leaf node.
 func TestBucket_Delete_Quick(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping test in short mode.")
@@ -1135,7 +923,7 @@ func ExampleBucket_Put() {
 		log.Fatal(err)
 	}
 
-	// Close database to release file lock.
+	// Close the database.
 	if err := db.Close(); err != nil {
 		log.Fatal(err)
 	}
@@ -1191,7 +979,7 @@ func ExampleBucket_Delete() {
 		log.Fatal(err)
 	}
 
-	// Close database to release file lock.
+	// Close the database.
 	if err := db.Close(); err != nil {
 		log.Fatal(err)
 	}
@@ -1238,7 +1026,7 @@ func ExampleBucket_ForEach() {
 		log.Fatal(err)
 	}
 
-	// Close database to release file lock.
+	// Close the database.
 	if err := db.Close(); err != nil {
 		log.Fatal(err)
 	}

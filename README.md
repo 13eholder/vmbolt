@@ -31,6 +31,7 @@
   - [Read snapshot isolation](#read-snapshot-isolation)
   - [Single writer](#single-writer)
 - [Snapshots & restore (BMSP)](#snapshots--restore-bmsp)
+- [Testing](#testing)
 - [API reference](#api-reference)
 - [Differences from bbolt](#differences-from-bbolt)
 - [Caveats & limitations](#caveats--limitations)
@@ -154,6 +155,30 @@ persistence. Between snapshots, data is volatile.
 
 ---
 
+## Testing
+
+The test suite is split by visibility boundary:
+
+- Black-box tests live in `tests/` as `package vmbolt_test` and exercise the
+  public API from a caller's perspective.
+- White-box tests stay at the repository root as `package vmbolt` when they need
+  unexported state, node structure, or BMSP format constants.
+
+Run the full suite with:
+
+```sh
+go test ./...
+```
+
+Use focused commands for heavier paths:
+
+```sh
+ENABLE_RACE=true make test
+go test -bench . ./...
+```
+
+---
+
 ## API reference
 
 Database:
@@ -165,7 +190,7 @@ Database:
 | `Update(fn)` / `View(fn)` / `Batch(fn)` | Managed read-write / read-only / batched tx |
 | `Begin(writable)` | Manual transaction (remember to `Commit`/`Rollback`) |
 | `Restore(r)` | Rehydrate from a BMSP reader |
-| `Stats()`, `Info()`, `Logger()`, `IsReadOnly()` | Diagnostics and state |
+| `Stats()`, `Logger()`, `IsReadOnly()` | Diagnostics and state |
 
 Options:
 
@@ -209,6 +234,8 @@ Removed (disk-era machinery the pure-memory engine does not need):
 - Nested buckets — only **flat top-level** buckets are supported.
 - Disk-oriented `Options` fields (`NoSync`, `MmapFlags`, `InitialMmapSize`,
   `FreelistType`, `Mlock`, `Timeout`, …) and `DB.Sync`/`grow`/`loadFreelist`.
+- Disk/page diagnostic compatibility shims such as `DB.Info`/`Info.Data` and
+  `WithPageId`.
 - `Tx.Page` (removed); `Tx.Check` now validates the in-memory committed
   snapshot rather than checking disk pages.
 

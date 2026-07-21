@@ -78,9 +78,10 @@ func (db *DB) String() string {
 	return "vmbolt.DB"
 }
 
-// Open creates and opens a database at the given path with a given file mode.
-// If the file does not exist then it will be created automatically with a given file mode.
-// Passing in nil options will cause Bolt to open the database with the default options.
+// Open creates an in-memory database. If path points to a BMSP snapshot, the
+// database is restored from it; missing and non-BMSP paths start empty. The mode
+// argument is accepted for API compatibility.
+// Passing in nil options uses the default vmbolt options.
 func Open(path string, mode os.FileMode, options *Options) (db *DB, err error) {
 	db = &DB{}
 
@@ -106,7 +107,7 @@ func Open(path string, mode os.FileMode, options *Options) (db *DB, err error) {
 
 	lg := db.Logger()
 	if lg != discardLogger {
-		lg.Infof("Opening db file (%s) with options: %s", path, options)
+		lg.Infof("Opening vmbolt db (%s) with options: %s", path, options)
 		defer func() {
 			if err != nil {
 				lg.Errorf("Opening vmbolt db (%s) failed: %v", path, err)
@@ -435,11 +436,6 @@ func (db *DB) Stats() Stats {
 	return s
 }
 
-// Info returns information about the database.
-func (db *DB) Info() *Info {
-	return &Info{0}
-}
-
 func (db *DB) IsReadOnly() bool {
 	return db.readOnly
 }
@@ -486,8 +482,4 @@ func (s *Stats) Sub(other *Stats) Stats {
 	diff.TxN = s.TxN - other.TxN
 	diff.TxStats = s.TxStats.Sub(&other.TxStats)
 	return diff
-}
-
-type Info struct {
-	Data uintptr
 }
