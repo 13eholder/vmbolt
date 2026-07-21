@@ -220,6 +220,23 @@ func (b *Bucket) Get(key []byte) []byte {
 
 // Put sets the value for a key in the bucket.
 func (b *Bucket) Put(key []byte, value []byte) (err error) {
+	return b.put(key, value, true, nil)
+}
+
+// putOwned inserts key and value without copying them. It is only for trusted
+// internal decoders that transfer ownership of both slices to the B+tree.
+// The caller must not modify or reuse either slice after a successful call.
+func (b *Bucket) putOwned(key []byte, value []byte) error {
+	return b.put(key, value, false, nil)
+}
+
+// putOwnedWithCursor is the allocation-sensitive restore path. The cursor must
+// belong to b and may be reused for each strictly increasing decoded record.
+func (b *Bucket) putOwnedWithCursor(cursor *Cursor, key []byte, value []byte) error {
+	return b.put(key, value, false, cursor)
+}
+
+func (b *Bucket) put(key []byte, value []byte, clone bool, cursor *Cursor) (err error) {
 	if b.tx.db == nil {
 		return errors.ErrTxClosed
 	} else if !b.Writable() {
@@ -232,12 +249,20 @@ func (b *Bucket) Put(key []byte, value []byte) (err error) {
 		return errors.ErrValueTooLarge
 	}
 
-	newKey := cloneBytes(key)
-	newValue := cloneBytes(value)
+	newKey, newValue := key, value
+	if clone {
+		newKey = cloneBytes(key)
+		newValue = cloneBytes(value)
+	}
 	b.tx.stats.IncWrite(1)
 	b.tx.stats.IncWriteBytes(int64(len(newKey) + len(value)))
 
-	c := b.Cursor()
+	c := cursor
+	if c == nil {
+		c = b.Cursor()
+	} else if c.bucket != b {
+		panic("vmbolt: insert cursor belongs to another bucket")
+	}
 	c.seek(newKey)
 	c.node().put(newKey, newKey, newValue, nil, 0)
 

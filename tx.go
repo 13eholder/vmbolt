@@ -406,7 +406,8 @@ func (tx *Tx) Copy(w io.Writer) error {
 
 // WriteTo writes the entire database to a writer as a BMSP snapshot.
 func (tx *Tx) WriteTo(w io.Writer) (n int64, err error) {
-	return tx.serializeSnapshot(w)
+	stats, err := tx.WriteCheckpoint(w, SnapshotMeta{})
+	return stats.Bytes, err
 }
 
 // CopyFile writes the entire database to a file at path as a BMSP snapshot.

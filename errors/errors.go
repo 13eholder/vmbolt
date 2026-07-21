@@ -20,6 +20,22 @@ var (
 	// ErrTimeout is returned when a database cannot obtain an exclusive lock
 	// on the data file after the timeout passed to Open().
 	ErrTimeout = errors.New("timeout")
+
+	// ErrSnapshotCorrupt is returned when a BMSP snapshot is malformed,
+	// truncated, has trailing data, or fails its checksum.
+	ErrSnapshotCorrupt = errors.New("snapshot corrupt")
+
+	// ErrSnapshotMetaMismatch is returned when snapshot metadata does not match
+	// the metadata expected by the caller.
+	ErrSnapshotMetaMismatch = errors.New("snapshot metadata mismatch")
+
+	// ErrSnapshotTooLarge is returned before a snapshot read or allocation would
+	// exceed the configured or format-defined limit.
+	ErrSnapshotTooLarge = errors.New("snapshot too large")
+
+	// ErrSnapshotTargetNotEmpty is returned when restore is attempted on a
+	// database that already contains buckets.
+	ErrSnapshotTargetNotEmpty = errors.New("snapshot restore target is not empty")
 )
 
 // These errors can occur when beginning or committing a Tx.
