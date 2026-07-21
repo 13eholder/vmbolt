@@ -223,13 +223,6 @@ func (b *Bucket) Put(key []byte, value []byte) (err error) {
 	return b.put(key, value, true, nil)
 }
 
-// putOwned inserts key and value without copying them. It is only for trusted
-// internal decoders that transfer ownership of both slices to the B+tree.
-// The caller must not modify or reuse either slice after a successful call.
-func (b *Bucket) putOwned(key []byte, value []byte) error {
-	return b.put(key, value, false, nil)
-}
-
 // putOwnedWithCursor is the allocation-sensitive restore path. The cursor must
 // belong to b and may be reused for each strictly increasing decoded record.
 func (b *Bucket) putOwnedWithCursor(cursor *Cursor, key []byte, value []byte) error {

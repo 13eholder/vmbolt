@@ -11,8 +11,9 @@ import (
 	"sync"
 	"testing"
 
-	berrors "github.com/13eholder/vmbolt/errors"
 	"github.com/stretchr/testify/require"
+
+	berrors "github.com/13eholder/vmbolt/errors"
 )
 
 func TestCheckpointV2RoundTripDeterministic(t *testing.T) {
@@ -748,7 +749,11 @@ func BenchmarkCheckpointWrite64BKey50KiBValue(b *testing.B) {
 	if err != nil {
 		b.Fatal(err)
 	}
-	defer tx.Rollback()
+	defer func() {
+		if err := tx.Rollback(); err != nil {
+			b.Fatal(err)
+		}
+	}()
 	stats, err := tx.WriteCheckpoint(io.Discard, SnapshotMeta{RaftIndex: 1, RaftTerm: 1, ClusterID: 1})
 	if err != nil {
 		b.Fatal(err)

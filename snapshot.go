@@ -127,7 +127,7 @@ func (e *snapshotEncoder) write(tx *Tx, meta SnapshotMeta) (SnapshotStats, error
 	for name, _ := cur.First(); name != nil; name, _ = cur.Next() {
 		b := tx.Bucket(name)
 		if b == nil {
-			continue
+			return SnapshotStats{Bytes: e.n}, berrors.ErrBucketNotFound
 		}
 		if err := validateSnapshotName(name); err != nil {
 			return SnapshotStats{Bytes: e.n}, err

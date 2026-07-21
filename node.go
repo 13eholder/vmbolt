@@ -196,6 +196,7 @@ func (n *node) delChild(child *node) {
 		n.unbalanced = true
 		return
 	}
+	panic("delete non exist child")
 }
 
 // split breaks up a node into multiple smaller nodes, if appropriate.
@@ -408,9 +409,7 @@ func (n *node) rebalance() {
 		leftNode = n.prevSibling()
 		rightNode = n
 	}
-	if leftNode == nil || rightNode == nil {
-		return
-	}
+
 	// Do not create an oversized node by merging a sparse node with a large
 	// sibling. The next deletion can retry once the sibling is also sparse.
 	if leftNode.size()+rightNode.size()-nodeHeaderOverheadBytes > n.maxNodeSize() {

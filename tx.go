@@ -86,9 +86,6 @@ func (tx *Tx) hasPendingChanges() bool {
 
 // bucketStateSize returns the logical payload size of a committed bucket.
 func bucketStateSize(st *bucketState) int64 {
-	if st == nil {
-		return 0
-	}
 	return st.size
 }
 
