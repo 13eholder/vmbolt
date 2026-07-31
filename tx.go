@@ -2,7 +2,6 @@ package vmbolt
 
 import (
 	"io"
-	"maps"
 	"os"
 	"sort"
 	"sync/atomic"
@@ -60,7 +59,8 @@ func (tx *Tx) Size() int64 {
 	var size int64
 	seen := make(map[string]bool, len(tx.bctx))
 
-	for name, st := range tx.base.buckets {
+	for _, entry := range tx.base.buckets {
+		name, st := entry.name, entry.state
 		if _, deleted := tx.deleted[name]; deleted {
 			continue
 		}
@@ -107,8 +107,8 @@ func (tx *Tx) Cursor() *Cursor {
 		return &Cursor{}
 	}
 	nameSet := map[string]struct{}{}
-	for n := range tx.base.buckets {
-		nameSet[n] = struct{}{}
+	for _, entry := range tx.base.buckets {
+		nameSet[entry.name] = struct{}{}
 	}
 	for n := range tx.created {
 		nameSet[n] = struct{}{}
@@ -140,7 +140,7 @@ func (tx *Tx) Bucket(name []byte) *Bucket {
 	if _, ok := tx.deleted[key]; ok {
 		return nil
 	}
-	st := tx.base.buckets[key]
+	st := tx.base.buckets.get(key)
 	if st == nil {
 		return nil
 	}
@@ -228,7 +228,8 @@ func (tx *Tx) ForEach(fn func(name []byte, b *Bucket) error) error {
 		return berrors.ErrTxClosed
 	}
 	names := make([]string, 0, len(tx.base.buckets)+len(tx.created))
-	for n := range tx.base.buckets {
+	for _, entry := range tx.base.buckets {
+		n := entry.name
 		if _, deleted := tx.deleted[n]; deleted {
 			continue
 		}
@@ -258,8 +259,7 @@ func (tx *Tx) OnCommit(fn func()) {
 
 // bucketExistsCommitted reports whether a bucket name exists in the transaction base state.
 func (tx *Tx) bucketExistsCommitted(key string) bool {
-	_, ok := tx.base.buckets[key]
-	return ok
+	return tx.base.buckets.get(key) != nil
 }
 
 func (tx *Tx) putBctx(key string, b *Bucket) {
@@ -314,24 +314,24 @@ func (tx *Tx) Commit() (err error) {
 	}
 	tx.stats.IncSpillTime(time.Since(startTime))
 
-	newBuckets := make(map[string]*bucketState, len(tx.base.buckets)+len(tx.created))
-	maps.Copy(newBuckets, tx.base.buckets)
+	newBuckets := make(bucketDirectory, 0, maxBucketDirectoryCapacity(len(tx.base.buckets)+len(tx.created)))
+	newBuckets = append(newBuckets, tx.base.buckets...)
 	newSize := tx.base.size
 	for name := range tx.deleted {
-		if old := tx.base.buckets[name]; old != nil {
+		if old := tx.base.buckets.get(name); old != nil {
 			newSize -= old.size
 		}
-		delete(newBuckets, name)
+		newBuckets.delete(name)
 	}
 	for name, b := range tx.bctx {
 		if _, deleted := tx.deleted[name]; deleted {
 			continue
 		}
-		if old := tx.base.buckets[name]; old != nil {
+		if old := tx.base.buckets.get(name); old != nil {
 			newSize -= old.size
 		}
 		published := b.publishRoot()
-		newBuckets[name] = published
+		newBuckets.set(name, published)
 		newSize += published.size
 	}
 
@@ -348,6 +348,13 @@ func (tx *Tx) Commit() (err error) {
 	}
 
 	return nil
+}
+
+func maxBucketDirectoryCapacity(size int) int {
+	if size < defaultBucketDirectorySize {
+		return defaultBucketDirectorySize
+	}
+	return size
 }
 
 // Rollback closes the transaction and ignores all previous updates.

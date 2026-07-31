@@ -16,6 +16,42 @@ import (
 	berrors "github.com/13eholder/vmbolt/errors"
 )
 
+func TestBucketDirectoryIsSortedAndStartsWithDefaultCapacity(t *testing.T) {
+	db, err := Open("", 0600, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if got, want := cap(db.state.Load().buckets), defaultBucketDirectorySize; got != want {
+		t.Fatalf("initial bucket directory capacity = %d, want %d", got, want)
+	}
+
+	if err := db.Update(func(tx *Tx) error {
+		for i := 12; i >= 0; i-- {
+			if _, err := tx.CreateBucket([]byte(fmt.Sprintf("bucket-%02d", i))); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	state := db.state.Load()
+	if got, want := cap(state.buckets), defaultBucketDirectorySize; got < want {
+		t.Fatalf("bucket directory capacity = %d, want at least %d", got, want)
+	}
+	if got, want := len(state.buckets), 13; got != want {
+		t.Fatalf("bucket directory length = %d, want %d", got, want)
+	}
+	for i, entry := range state.buckets {
+		want := fmt.Sprintf("bucket-%02d", i)
+		if entry.name != want {
+			t.Fatalf("bucket directory entry %d = %q, want %q", i, entry.name, want)
+		}
+	}
+}
+
 func TestCheckpointV2RoundTripDeterministic(t *testing.T) {
 	src := openSnapshotTestDB(t)
 	defer src.Close()
@@ -495,7 +531,7 @@ func TestTxSizeUsesPinnedPublishedTotal(t *testing.T) {
 	}()
 
 	want := tx.Size()
-	state := tx.base.buckets["data"]
+	state := tx.base.buckets.get("data")
 	tx.Bucket([]byte("data")).SetFillPercent(0.9)
 	root := state.root
 	state.root = nil
@@ -837,7 +873,8 @@ func assertTxSizeMatchesWalk(t *testing.T, tx *Tx) {
 func recursiveTxSize(tx *Tx) int64 {
 	var size int64
 	seen := make(map[string]bool, len(tx.bctx))
-	for name, state := range tx.base.buckets {
+	for _, entry := range tx.base.buckets {
+		name, state := entry.name, entry.state
 		if _, deleted := tx.deleted[name]; deleted {
 			continue
 		}

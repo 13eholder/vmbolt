@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/hex"
 	"fmt"
-	"sort"
 	"sync"
 )
 
@@ -42,27 +41,19 @@ func (tx *Tx) Check(options ...CheckOption) <-chan error {
 
 		// Level B: per-bucket B+tree validation (concurrent; snapshot is immutable).
 		var wg sync.WaitGroup
-		for _, name := range sortedBucketNames(tx.base.buckets) {
+		for _, entry := range tx.base.buckets {
+			name, state := entry.name, entry.state
 			wg.Add(1)
-			go func(name string) {
+			go func(name string, state *bucketState) {
 				defer wg.Done()
-				for _, err := range checkBucket(name, tx.base.buckets[name], cfg) {
+				for _, err := range checkBucket(name, state, cfg) {
 					ch <- err
 				}
-			}(name)
+			}(name, state)
 		}
 		wg.Wait()
 	}()
 	return ch
-}
-
-func sortedBucketNames(buckets map[string]*bucketState) []string {
-	names := make([]string, 0, len(buckets))
-	for n := range buckets {
-		names = append(names, n)
-	}
-	sort.Strings(names)
-	return names
 }
 
 // ===========================================================================================
@@ -75,9 +66,12 @@ func checkDBState(s *dbState) []error {
 		return []error{fmt.Errorf("vmbolt: check: nil dbState")}
 	}
 	var errs []error
-	for name, bs := range s.buckets {
-		if bs == nil {
-			errs = append(errs, fmt.Errorf("vmbolt: check: bucket %q has nil state", name))
+	for i, entry := range s.buckets {
+		if entry.state == nil {
+			errs = append(errs, fmt.Errorf("vmbolt: check: bucket %q has nil state", entry.name))
+		}
+		if i > 0 && s.buckets[i-1].name >= entry.name {
+			errs = append(errs, fmt.Errorf("vmbolt: check: bucket directory is not strictly sorted at index %d", i))
 		}
 	}
 	return errs

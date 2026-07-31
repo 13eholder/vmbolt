@@ -260,10 +260,8 @@ func TestTx_Commit_ErrTxNotWritable(t *testing.T) {
 	}
 }
 
-// Ensure that a transaction can enumerate top-level buckets. In the per-bucket
-// model the directory is a map, so enumeration order is unspecified; we check
-// the set of names instead. Buckets created within this tx are visible via
-// tx.ForEach before commit.
+// Ensure that a transaction can enumerate top-level buckets. Buckets created
+// within this tx are visible via tx.ForEach before commit.
 func TestTx_ForEachBuckets(t *testing.T) {
 	db := mustCreateDB(t)
 	if err := db.Update(func(tx *bolt.Tx) error {

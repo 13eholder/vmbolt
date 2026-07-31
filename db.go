@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"sort"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -61,10 +62,58 @@ type bucketState struct {
 	size   int64
 }
 
+const defaultBucketDirectorySize = 12
+
+type bucketDirectoryEntry struct {
+	name  string
+	state *bucketState
+}
+
+// bucketDirectory is kept sorted by bucket name so committed bucket lookup
+// and iteration do not depend on map iteration order.
+type bucketDirectory []bucketDirectoryEntry
+
+func (d bucketDirectory) find(name string) (int, bool) {
+	index := sort.Search(len(d), func(i int) bool {
+		return d[i].name >= name
+	})
+	return index, index < len(d) && d[index].name == name
+}
+
+func (d bucketDirectory) get(name string) *bucketState {
+	index, ok := d.find(name)
+	if !ok {
+		return nil
+	}
+	return d[index].state
+}
+
+func (d *bucketDirectory) set(name string, state *bucketState) {
+	index, ok := d.find(name)
+	if ok {
+		(*d)[index].state = state
+		return
+	}
+	*d = append(*d, bucketDirectoryEntry{})
+	copy((*d)[index+1:], (*d)[index:])
+	(*d)[index] = bucketDirectoryEntry{name: name, state: state}
+}
+
+func (d *bucketDirectory) delete(name string) bool {
+	index, ok := d.find(name)
+	if !ok {
+		return false
+	}
+	copy((*d)[index:], (*d)[index+1:])
+	(*d)[len(*d)-1] = bucketDirectoryEntry{}
+	*d = (*d)[:len(*d)-1]
+	return true
+}
+
 // dbState is the immutable, globally-published database view pinned by every
 // read transaction at Begin time.
 type dbState struct {
-	buckets map[string]*bucketState
+	buckets bucketDirectory
 	size    int64
 }
 
@@ -167,7 +216,7 @@ func (db *DB) maybeRestore(path string) error {
 // buckets and no allocated node ids. Nid 0 remains reserved.
 func (db *DB) init() error {
 	db.state.Store(&dbState{
-		buckets: map[string]*bucketState{},
+		buckets: make(bucketDirectory, 0, defaultBucketDirectorySize),
 	})
 	return nil
 }

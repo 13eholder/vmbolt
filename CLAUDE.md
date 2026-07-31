@@ -46,9 +46,9 @@ The core idea: there is **one globally published immutable dbState per commit**,
 and there is no shared on-disk page layer.
 
 - **Global publish** — `DB.state` is an `atomic.Pointer[dbState]`. `dbState`
-  holds the top-level bucket directory (`map[string]*bucketState`). Readers pin
-  one `dbState` at `Begin`, so one read tx sees one consistent view across all
-  buckets.
+  holds the top-level bucket directory (a name-sorted array of bucket entries).
+  Readers pin one `dbState` at `Begin`, so one read tx sees one consistent view
+  across all buckets.
 - **Persistent B+tree by pointer** (`snapshot_node.go`, `node.go`) — there is a
   single `node` type; branch inodes hold `*node` child pointers (no node ids, no
   flat index). A published tree is immutable and structurally shared across

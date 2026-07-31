@@ -13,7 +13,7 @@ import (
 	berrors "github.com/13eholder/vmbolt/errors"
 )
 
-// BMSP ("Bbolt Memory SnaPshot") v2 is a deterministic, streaming dump of
+// BMSP ("Bbolt Memory SnaPshot") is a deterministic, streaming dump of
 // the database's sorted buckets and key/value pairs. It is independent of the
 // in-memory B+tree shape and includes the Raft identity and integrity metadata
 // needed by etcd checkpoint recovery.
@@ -51,7 +51,7 @@ type RestoreOptions struct {
 	MaxBytes     int64
 }
 
-// WriteCheckpoint writes the transaction's pinned view as BMSP v2.
+// WriteCheckpoint writes the transaction's pinned view as a BMSP checkpoint.
 func (tx *Tx) WriteCheckpoint(w io.Writer, meta SnapshotMeta) (SnapshotStats, error) {
 	if tx == nil || tx.closed() {
 		return SnapshotStats{}, berrors.ErrTxClosed
@@ -68,7 +68,7 @@ func (tx *Tx) WriteCheckpoint(w io.Writer, meta SnapshotMeta) (SnapshotStats, er
 	return enc.write(tx, meta)
 }
 
-// RestoreCheckpoint strictly validates and restores a BMSP v2 checkpoint into
+// RestoreCheckpoint strictly validates and restores a BMSP checkpoint into
 // an open, writable, empty database. No state is published until the complete
 // header, payload, footer, checksum, metadata, counts, and EOF are validated.
 func (db *DB) RestoreCheckpoint(r io.Reader, opts RestoreOptions) (stats SnapshotStats, err error) {
@@ -95,7 +95,7 @@ func (db *DB) RestoreCheckpoint(r io.Reader, opts RestoreOptions) (stats Snapsho
 	return stats, err
 }
 
-// Restore reads a BMSP v2 snapshot with no expected Raft metadata.
+// Restore reads a BMSP snapshot with no expected Raft metadata.
 func (db *DB) Restore(r io.Reader) error {
 	_, err := db.RestoreCheckpoint(r, RestoreOptions{})
 	return err

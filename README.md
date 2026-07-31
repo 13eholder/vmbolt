@@ -55,9 +55,9 @@ if err != nil {
 defer db.Close()
 ```
 
-`Open(path, …)` does **not** create or read a regular bbolt file. The `path` is
-kept only so that, if it happens to hold a [BMSP snapshot](#snapshots--restore-bmsp),
-the database rehydrates from it on open; otherwise the DB starts empty.
+`Open(path, …)` does **not** create or read a regular bbolt file. Missing,
+empty, unreadable, and non-BMSP paths start empty. If `path` begins with a BMSP
+snapshot, vmbolt restores from it and returns any restore error.
 
 ---
 
@@ -102,7 +102,7 @@ The database is a directory of named top-level buckets held inside one
 published database state:
 
 ```
-DB.state -> dbState{ buckets map[string]*bucketState }
+DB.state -> dbState{ buckets []bucketDirectoryEntry }
 ```
 
 - Each top-level bucket is a B+tree whose branch entries hold direct `*node`
@@ -140,9 +140,25 @@ _ = db.View(func(tx *vmbolt.Tx) error {
 	return tx.CopyFile("/tmp/snap.bmsp", 0600) // or tx.WriteTo(w)
 })
 
+// Save with checkpoint metadata
+_ = db.View(func(tx *vmbolt.Tx) error {
+	_, err := tx.WriteCheckpoint(w, vmbolt.SnapshotMeta{
+		RaftIndex: index,
+		RaftTerm:  term,
+		ClusterID: clusterID,
+	})
+	return err
+})
+
 // Restore into a fresh DB
 db2, _ := vmbolt.Open("/tmp/snap.bmsp", 0600, nil) // Open auto-restores a BMSP file
 // or explicitly: db2.Restore(file)
+
+// Restore with expected metadata and a size limit
+_, err := db2.RestoreCheckpoint(file, vmbolt.RestoreOptions{
+	ExpectedMeta: vmbolt.SnapshotMeta{RaftIndex: index, RaftTerm: term, ClusterID: clusterID},
+	MaxBytes:     maxSnapshotBytes,
+})
 ```
 
 BMSP is a compact, fully-ordered, streaming format (buckets in sorted name
@@ -150,8 +166,8 @@ order via `Tx.Cursor`, keys sorted within each bucket), so the emitted snapshot
 stream is **deterministic** for the same logical bucket/key/value contents.
 Restore preserves data and ordering, but it may rebuild a different in-memory
 tree shape because restore uses bulk insert settings. Snapshots are written
-**only when you ask** (`WriteTo`/`CopyFile`); there is no background
-persistence. Between snapshots, data is volatile.
+**only when you ask** (`WriteTo`/`CopyFile`/`WriteCheckpoint`); there is no
+background persistence. Between snapshots, data is volatile.
 
 ---
 
@@ -189,7 +205,7 @@ Database:
 | `Close()` | Release resources |
 | `Update(fn)` / `View(fn)` / `Batch(fn)` | Managed read-write / read-only / batched tx |
 | `Begin(writable)` | Manual transaction (remember to `Commit`/`Rollback`) |
-| `Restore(r)` | Rehydrate from a BMSP reader |
+| `Restore(r)` / `RestoreCheckpoint(r, opts)` | Rehydrate from a BMSP reader |
 | `Stats()`, `Logger()`, `IsReadOnly()` | Diagnostics and state |
 
 Options:
@@ -210,7 +226,7 @@ Transaction:
 | `Cursor()` | Sorted cursor over top-level **bucket names** (deterministic) |
 | `Size()` | Whole-DB logical size estimate |
 | `Check(options...)` | Validate the committed snapshot pinned by the transaction |
-| `WriteTo(w)` / `Copy(w)` / `CopyFile(path, mode)` | Emit a BMSP snapshot |
+| `WriteTo(w)` / `Copy(w)` / `CopyFile(path, mode)` / `WriteCheckpoint(w, meta)` | Emit a BMSP snapshot |
 | `OnCommit(fn)` | Post-commit hook |
 
 Bucket:
@@ -244,6 +260,7 @@ Added:
 - Global in-memory publication via `dbState`; structurally-shared persistent
   B+tree (branch inodes hold `*node` child pointers, path-copy COW on write).
 - BMSP snapshot format + `Open` auto-restore.
+- Snapshot checkpoint metadata, checksum validation, and strict restore limits.
 - `Tx.Cursor()` over sorted top-level bucket names.
 - `Tx.Check()` over the published in-memory node graph.
 

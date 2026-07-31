@@ -54,7 +54,7 @@ type Bucket struct {
 func newBucket(tx *Tx, name string) *Bucket {
 	layout := defaultBucketLayout()
 	if tx != nil && tx.base != nil {
-		if st := tx.base.buckets[name]; st != nil {
+		if st := tx.base.buckets.get(name); st != nil {
 			layout = st.layout
 		}
 	}
@@ -74,7 +74,7 @@ func (b *Bucket) baseState() *bucketState {
 	if b.tx == nil || b.tx.base == nil {
 		return nil
 	}
-	return b.tx.base.buckets[b.name]
+	return b.tx.base.buckets.get(b.name)
 }
 
 // rootView returns the root node for read access: the materialized mutable root
